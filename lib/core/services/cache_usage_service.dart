@@ -199,17 +199,36 @@ class CacheUsageService {
 
   Future<void> clearSongCache() => _songCache.clearCache();
 
+  /// 关闭歌曲缓存（上限 0）：播放改为直连 CDN，并清空已有文件。
+  Future<void> disableSongCache() async {
+    _songCache.setEnabled(false);
+    await _songCache.clearCache();
+  }
+
+  /// 打开歌曲缓存并应用上限。
+  Future<void> enableSongCache(int maxBytes) async {
+    _songCache.setEnabled(true);
+    _songCache.setLimitBytes(maxBytes);
+    await _songCache.enforceLimit(maxBytes);
+  }
+
   /// 应用设置里的两个上限：记录 + 立即按新上限淘汰一次。
+  ///
+  /// **上限为 0 表示不使用该类缓存**：
+  /// - 歌曲：关闭回环代理改写（播放直连 CDN）并清空已有文件，彻底不写盘；
+  /// - 图片：清空已有文件。底层 `CachedNetworkImage` 无法从外部关掉磁盘写入，
+  ///   所以图片只能保证「不留历史缓存、下次启动再清一次」，会话内仍会重新写盘。
   Future<void> applyLimits({
     required int imageCapMb,
     required int songCapMb,
   }) async {
-    final imageBytes = imageCapMb * bytesPerMb;
-    final songBytes = songCapMb * bytesPerMb;
-    _songCache.setLimitBytes(songBytes);
+    final imageOff = imageCapMb <= 0;
+    final songOff = songCapMb <= 0;
     await Future.wait<void>([
-      pruneImageCache(imageBytes),
-      _songCache.enforceLimit(songBytes),
+      imageOff ? clearImageCache() : pruneImageCache(imageCapMb * bytesPerMb),
+      songOff
+          ? disableSongCache()
+          : enableSongCache(songCapMb * bytesPerMb),
     ]);
   }
 

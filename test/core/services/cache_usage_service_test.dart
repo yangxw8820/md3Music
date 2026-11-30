@@ -94,5 +94,28 @@ void main() {
       expect(usage.otherBytes, 0);
       expect(usage.totalBytes, greaterThanOrEqualTo(0));
     });
+
+    test('songCapMb = 0：关闭歌曲缓存并清空已有文件', () async {
+      final dir = Directory('${root.path}${Platform.pathSeparator}song');
+      final cached = File('${dir.path}${Platform.pathSeparator}k3_abc.mp3')
+        ..writeAsBytesSync(List<int>.filled(4096, 1));
+      final part = File('${cached.path}.part')
+        ..writeAsBytesSync(List<int>.filled(1024, 1));
+
+      await service.applyLimits(imageCapMb: 1, songCapMb: 0);
+
+      expect(songCache.isEnabled, isFalse);
+      expect(cached.existsSync(), isFalse);
+      expect(part.existsSync(), isFalse);
+      expect(await service.songBytes(), 0);
+    });
+
+    test('上限从 0 调回非 0 时重新开启缓存', () async {
+      await service.applyLimits(imageCapMb: 1, songCapMb: 0);
+      expect(songCache.isEnabled, isFalse);
+
+      await service.applyLimits(imageCapMb: 1, songCapMb: 1);
+      expect(songCache.isEnabled, isTrue);
+    });
   });
 }

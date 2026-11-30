@@ -6,7 +6,6 @@ import 'package:dpad/dpad.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:m3e_core/m3e_core.dart';
-import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:md3music/core/utils/RegionWrap.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
@@ -60,8 +59,6 @@ import '../../widgets/glass/glass_dialog.dart';
 import '../../widgets/glass/glass_sheet.dart';
 import '../../widgets/glass/glass_top_mask.dart';
 import '../../widgets/scroll_aware_app_bar.dart';
-// prism 只用于玻璃质量档枚举（与 material_ui 大量重名，必须前缀导入）。
-import 'package:prism_ui/prism_ui.dart' as prism;
 import '../../widgets/player_seek_bar.dart';
 import '../../widgets/tv_dropdown_menu.dart';
 import '../../core/theme/app_dimens.dart';
@@ -1200,21 +1197,31 @@ class _SettingsPageState extends State<SettingsPage>
     }
   }
 
-  /// 写入图片上限并立即按新上限淘汰一次。
+  /// 写入图片上限并立即生效；0 = 不使用图片缓存（清空）。
   Future<void> _applyImageCacheCap(int sizeMb) async {
     await _settingsRepository.setImageCacheCapMb(sizeMb);
-    await CacheUsageService.instance.pruneImageCache(
-      sizeMb * CacheUsageService.bytesPerMb,
-    );
+    if (sizeMb <= 0) {
+      await CacheUsageService.instance.clearImageCache();
+      if (mounted) showToast('已关闭图片缓存并清空');
+    } else {
+      await CacheUsageService.instance.pruneImageCache(
+        sizeMb * CacheUsageService.bytesPerMb,
+      );
+    }
     await _refreshCacheUsage();
   }
 
-  /// 写入歌曲上限并立即按新上限淘汰一次。
+  /// 写入歌曲上限并立即生效；0 = 不使用歌曲缓存（关闭代理 + 清空）。
   Future<void> _applySongCacheCap(int sizeMb) async {
     await _settingsRepository.setSongCacheCapMb(sizeMb);
-    await CacheUsageService.instance.pruneSongCache(
-      sizeMb * CacheUsageService.bytesPerMb,
-    );
+    if (sizeMb <= 0) {
+      await CacheUsageService.instance.disableSongCache();
+      if (mounted) showToast('已关闭歌曲缓存并清空');
+    } else {
+      await CacheUsageService.instance.enableSongCache(
+        sizeMb * CacheUsageService.bytesPerMb,
+      );
+    }
     await _refreshCacheUsage();
   }
 
@@ -7649,25 +7656,27 @@ class _SettingsPageState extends State<SettingsPage>
         _buildGroupLabel('缓存上限', colorScheme),
         _buildCacheCapSlider(
           colorScheme,
-          // search: 图片 缓存 上限 上限大小
+          // search: 图片 缓存 上限 上限大小 关闭 不使用
           title: '图片缓存上限',
-          subtitle: '封面、歌手图等网络图片；超出后清理最久未使用的',
+          subtitle: '封面、歌手图等网络图片；超出后清理最久未使用的（0 = 不使用）',
           valueMb: _imageCacheCapMb,
           onChanged: (value) => setState(() => _imageCacheCapMb = value),
           onChangeEnd: _applyImageCacheCap,
         ),
         _buildCacheCapSlider(
           colorScheme,
-          // search: 歌曲 缓存 上限 边听边存
+          // search: 歌曲 缓存 上限 边听边存 关闭 不使用
           title: '歌曲缓存上限',
-          subtitle: '在线歌曲边听边存；已缓存的歌再次播放时不走网络',
+          subtitle: '在线歌曲边听边存；已缓存的歌再次播放时不走网络（0 = 不使用）',
           valueMb: _songCacheCapMb,
           onChanged: (value) => setState(() => _songCacheCapMb = value),
           onChangeEnd: _applySongCacheCap,
         ),
         _settingsDescription(
           context,
-          '达到上限后按「最久未使用」自动清理；正在播放的歌曲不会被清理。'
+          '设为 0 表示不使用该缓存：会立即清空已缓存的文件，之后不再写入'
+          '（歌曲改为直接连网播放）。'
+          '非 0 时达到上限按「最久未使用」自动清理；正在播放的歌曲不会被清理。'
           '「其他」包含 3D 封面深度图与远程存储下载缓存，只统计、不参与上限。',
           colorScheme,
           padding: const EdgeInsets.fromLTRB(
@@ -7887,7 +7896,10 @@ class _SettingsPageState extends State<SettingsPage>
     final max = SettingsRepository.maxCacheCapMb.toDouble();
     final value = valueMb.toDouble().clamp(min, max);
     final divisions = ((max - min) / 100).round();
-    final label = valueMb >= 1024
+    // 0 = 不使用该类缓存（最小值已放开到 0）
+    final label = valueMb <= 0
+        ? '不使用'
+        : valueMb >= 1024
         ? '${(valueMb / 1024).toStringAsFixed(valueMb % 1024 == 0 ? 0 : 1)} GB'
         : '$valueMb MB';
     return Padding(
@@ -8062,6 +8074,12 @@ class _SettingsPageState extends State<SettingsPage>
       } else {
         await _settingsRepository.resetAllSettingsToDefaults();
       }
+      // 上限键也被一并删掉了：把运行时状态同步回默认值。
+      // 否则之前把上限设成 0 关掉的缓存，要等到下次启动才会恢复。
+      await CacheUsageService.instance.applyLimits(
+        imageCapMb: SettingsRepository.defaultImageCacheCapMb,
+        songCapMb: SettingsRepository.defaultSongCacheCapMb,
+      );
       showToast('所有设置已还原，登录状态已保留，请重启应用后使用', long: true);
     } catch (error) {
       showToast('还原设置失败：$error', long: true);

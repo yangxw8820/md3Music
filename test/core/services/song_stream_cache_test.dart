@@ -284,6 +284,9 @@ void main() {
     )!;
     await fetch(proxyUrl);
     await upstream.close(force: true);
+    // 等服务端把 .part 改名后再断言：fetch 拿到最后一个字节就返回，
+    // 落盘是紧随其后的一步，不等会偶发「还没 rename」的假失败
+    expect(await waitForCachedFile(data.length), isNotNull);
 
     final ranged = await fetch(proxyUrl, range: 'bytes=100-199');
     expect(ranged.status, HttpStatus.partialContent);
@@ -343,5 +346,24 @@ void main() {
         .writeAsBytesSync(List<int>.filled(1024, 1));
     await service.clearCache();
     expect(cacheDir.listSync().whereType<File>(), isEmpty);
+  });
+
+  test('关闭缓存后不改写 URL（已有完整缓存也不读）', () async {
+    await service.prepare();
+    const url = 'http://127.0.0.1:9/music/disabled.mp3';
+    final key = SongStreamCacheService.cacheKeyFor(url: url);
+    File('${cacheDir.path}${Platform.pathSeparator}$key.mp3')
+        .writeAsBytesSync(List<int>.filled(2048, 3));
+
+    // 默认开启：命中完整缓存 → file://
+    expect(service.rewritePlaybackUrl(url: url), startsWith('file:'));
+
+    service.setEnabled(false);
+    expect(service.isEnabled, isFalse);
+    // 关闭后原样返回：播放器直连 CDN，既不读缓存也不走代理
+    expect(service.rewritePlaybackUrl(url: url), url);
+
+    service.setEnabled(true);
+    expect(service.rewritePlaybackUrl(url: url), startsWith('file:'));
   });
 }

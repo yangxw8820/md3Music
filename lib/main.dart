@@ -259,11 +259,15 @@ Future<(bool, bool, bool, ThemeMode?)> runBootstrap() async {
   if (!kIsWeb) {
     unawaited(() async {
       try {
-        await SongStreamCacheService.instance.prepare();
         final settings = SettingsRepository();
+        // 先决定开关再启动代理：上限 0 时立刻置为关闭，避免启动瞬间
+        // 还有播放请求走进代理、写出几 KB 的临时文件。
+        final songCapMb = await settings.getSongCacheCapMb();
+        SongStreamCacheService.instance.setEnabled(songCapMb > 0);
+        await SongStreamCacheService.instance.prepare();
         await CacheUsageService.instance.applyLimits(
           imageCapMb: await settings.getImageCacheCapMb(),
-          songCapMb: await settings.getSongCacheCapMb(),
+          songCapMb: songCapMb,
         );
       } catch (error) {
         DiagnosticLogger.instance.e('[Startup] phase=cache_ready_failed $error');

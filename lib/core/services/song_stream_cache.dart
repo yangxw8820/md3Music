@@ -59,6 +59,14 @@ class SongStreamCacheService {
   Future<bool>? _preparing;
   int _maxBytes = defaultMaxBytes;
 
+  /// 是否启用歌曲缓存。设置为 false 时（对应上限 0）：
+  /// 不改写播放 URL（直接连 CDN）、不写盘、不清理已有文件之外做任何事，
+  /// 相当于把这一层整体旁路掉。
+  bool _enabled = true;
+
+  /// 当前是否启用缓存。
+  bool get isEnabled => _enabled;
+
   /// 正在被读写的缓存键：配额清理与清空时必须跳过，否则会把在播文件删掉。
   final Set<String> _activeKeys = <String>{};
 
@@ -128,6 +136,8 @@ class SongStreamCacheService {
   /// `Song.id` 自身就是易变值，不能参与。
   String? rewritePlaybackUrl({required String? url}) {
     if (url == null || url.isEmpty) return url;
+    // 上限 0 = 不使用缓存：既不读旧文件，也不走代理，直接交给播放器连 CDN
+    if (!_enabled) return url;
     if (kIsWeb || !_looksLikeHttp(url) || isProxyUrl(url)) return url;
     final dir = _cacheDir;
     final port = _port;
@@ -340,8 +350,19 @@ class SongStreamCacheService {
   }
 
   /// 设置上限（只记录，不立即清理；调用方按需再调 [enforceLimit]）。
+  ///
+  /// 上限为 0 等价于「不使用缓存」，由 [setEnabled] 显式控制开关——这里只记数字，
+  /// 避免出现「设了 0 但仍在写盘」这种半开状态。
   void setLimitBytes(int maxBytes) {
     _maxBytes = maxBytes.clamp(0, 1 << 40);
+  }
+
+  /// 开启 / 关闭歌曲缓存。
+  ///
+  /// 关闭后：所有 `rewritePlaybackUrl` 原样返回（播放器直连 CDN），代理不再落盘。
+  /// 已有缓存文件由调用方按需 [clearCache]；这里只翻开关，避免隐式删数据。
+  void setEnabled(bool enabled) {
+    _enabled = enabled;
   }
 
   /// 超限时按最近使用时间淘汰（跳过正在读写的键）。
@@ -576,7 +597,9 @@ class SongStreamCacheService {
     // 有明确终点的分段请求（部分播放器会按 64KB 切片）如果照整文件回，
     // Content-Length 与请求区间不符，会直接把播放器搞崩，因此纯转发。
     final openEnded = range == null || (start == 0 && range.end == null);
-    final canFill = openEnded && !_activeKeys.contains(files.key);
+    // `_enabled` 为 false（上限 0）时即使收到残留的代理 URL 也只转发，不落盘
+    final canFill =
+        _enabled && openEnded && !_activeKeys.contains(files.key);
     if (!canFill) {
       // seek 到中段 / 同一条目已有写手：纯转发，不落盘
       await _relay(request, target, range);
@@ -753,14 +776,17 @@ class SongStreamCacheService {
           clientGone = true;
           break;
         }
-        await writer.writeFrom(data);
-        written += data.length;
+        // 播放途中把上限调成 0：继续把字节喂给播放器，但停止写盘
+        if (_enabled) {
+          await writer.writeFrom(data);
+          written += data.length;
+        }
       }
       await writer.flush();
       // 完成判定只看「字节是否齐」：播放器读完最后一块后立刻断开连接是
       // 常见行为（切歌/预加载结束），此时 clientGone 在 flush 期间才置位，
       // 不能因此丢掉一份完整的缓存。
-      completed = total != null && written >= total;
+      completed = _enabled && total != null && written >= total;
     } catch (error) {
       // 客户端断开（切歌/seek）或上游中断：保留已有前缀，供下次续传
       debugPrint('[SongCache] 流式中断（保留前缀 $written 字节）：$error');
@@ -770,7 +796,15 @@ class SongStreamCacheService {
       } catch (_) {}
     }
 
-    if (completed) {
+    if (!_enabled) {
+      // 本次播放期间被关掉（上限调成 0）：不留半成品，否则「已关闭缓存」
+      // 却又在目录里堆了文件，下次统计还会被算进去
+      for (final file in <File>[part, files.metaFile]) {
+        try {
+          if (file.existsSync()) file.deleteSync();
+        } catch (_) {}
+      }
+    } else if (completed) {
       await _finalize(part, files.finalFile, written);
       _writeMeta(files.metaFile, total!, target);
       unawaited(enforceLimit(_maxBytes));

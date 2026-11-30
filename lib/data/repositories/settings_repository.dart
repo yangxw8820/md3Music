@@ -104,7 +104,8 @@ class SettingsRepository {
   static const String _keySongCacheCapMb = 'settings_song_cache_cap_mb';
   static const int defaultImageCacheCapMb = 300;
   static const int defaultSongCacheCapMb = 1024;
-  static const int minCacheCapMb = 100;
+  /// 最小档位为 0：表示**不使用该类缓存**（关闭后不再写入，已有缓存立即清空）。
+  static const int minCacheCapMb = 0;
   static const int maxCacheCapMb = 8192;
   // 「启动时自动播放」三件套：总开关 / 播放内容 / 是否连带推起播放页。
   // 默认总开关关（不改启动行为）、播放内容为「继续上次播放」、推页开
@@ -581,7 +582,7 @@ class SettingsRepository {
     await prefs.setInt(_keyCacheSize, sizeMb);
   }
 
-  /// 图片缓存上限（MB）。未设置时用 [defaultImageCacheCapMb]。
+  /// 图片缓存上限（MB）。未设置时用 [defaultImageCacheCapMb]；0 = 不使用图片缓存。
   Future<int> getImageCacheCapMb() async {
     final prefs = await SharedPreferences.getInstance();
     return (prefs.getInt(_keyImageCacheCapMb) ?? defaultImageCacheCapMb)
@@ -596,7 +597,7 @@ class SettingsRepository {
     );
   }
 
-  /// 在线歌曲「边听边存」上限（MB）。未设置时用 [defaultSongCacheCapMb]。
+  /// 在线歌曲「边听边存」上限（MB）。未设置时用 [defaultSongCacheCapMb]；0 = 不使用歌曲缓存。
   Future<int> getSongCacheCapMb() async {
     final prefs = await SharedPreferences.getInstance();
     return (prefs.getInt(_keySongCacheCapMb) ?? defaultSongCacheCapMb)
