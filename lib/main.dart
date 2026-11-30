@@ -16,6 +16,7 @@ import 'core/layout/responsive_layout.dart';
 import 'core/utils/app_haptics.dart';
 import 'core/services/accompany/accompany_source.dart';
 import 'core/services/car_with_service.dart';
+import 'core/services/cache_usage_service.dart';
 import 'core/services/desktop_lyric_service.dart';
 import 'core/services/diagnostic_logger.dart';
 import 'core/services/windows_default_font.dart';
@@ -30,6 +31,7 @@ import 'core/services/listen_report_service.dart';
 import 'core/services/media_notification_service.dart';
 import 'core/services/music_haptics_service.dart';
 import 'core/services/play_history_sync_service.dart';
+import 'core/services/song_stream_cache.dart';
 import 'core/services/usb_audio_service.dart';
 import 'core/services/wakelock_service.dart';
 import 'data/repositories/settings_repository.dart';
@@ -249,6 +251,24 @@ Future<(bool, bool, bool, ThemeMode?)> runBootstrap() async {
             );
           }),
     );
+  }
+
+  // 缓存体系预热：启动歌曲「边听边存」回环代理，并按用户设置的图片/歌曲
+  // 上限清理一次历史缓存。放在后台执行，不阻塞首帧；失败时各调用点自行降级
+  // （代理未就绪 → 播放使用原始 CDN 直链）。
+  if (!kIsWeb) {
+    unawaited(() async {
+      try {
+        await SongStreamCacheService.instance.prepare();
+        final settings = SettingsRepository();
+        await CacheUsageService.instance.applyLimits(
+          imageCapMb: await settings.getImageCacheCapMb(),
+          songCapMb: await settings.getSongCacheCapMb(),
+        );
+      } catch (error) {
+        DiagnosticLogger.instance.e('[Startup] phase=cache_ready_failed $error');
+      }
+    }());
   }
 
   // 注册 Android 长按应用图标 Shortcut 回调。
