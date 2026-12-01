@@ -7734,7 +7734,7 @@ class _SettingsPageState extends State<SettingsPage>
           ),
           onTap: _confirmClearSongCache,
         ),
-        // search: 缓存 清除 全部
+        // search: 缓存 清除
         ListTile(
           title: const Text('清除缓存'),
           leading: Icon(Icons.delete_outline, color: colorScheme.error),
