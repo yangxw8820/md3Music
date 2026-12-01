@@ -141,11 +141,13 @@ void main() {
     try {
       await player.audioReady.timeout(const Duration(seconds: 10));
 
-      final cases = <({String path, String label})>[
+      final cases = <({String path, String? quality, String label})>[
         // MediaStore 读不到 bitrate 时 quality 为 null（LocalMusicRepository
         // ._inferQuality 的 null 分支），过去这里永远显示「检测中」。
-        (path: '/music/no-bitrate.mp3', label: 'MP3 音质'),
-        (path: '/music/no-bitrate.flac', label: '无损音质'),
+        (path: '/music/no-bitrate.mp3', quality: null, label: 'MP3 音质'),
+        (path: '/music/no-bitrate.flac', quality: null, label: '无损音质'),
+        // 本地 m4a 即使 MediaStore 推断出高码率档也按容器名显示。
+        (path: '/music/莲.m4a', quality: '320', label: 'M4A 音质'),
       ];
       for (final item in cases) {
         final load = player.playPlaylist([
@@ -156,6 +158,7 @@ void main() {
             album: 'Album',
             duration: const Duration(minutes: 3),
             localPath: item.path,
+            quality: item.quality,
           ),
         ], 0);
         await audio.waitForPlaylistLoads(1).timeout(const Duration(seconds: 5));

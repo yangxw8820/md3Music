@@ -6,23 +6,59 @@ import '../../data/repositories/settings_repository.dart';
 import '../build_flags.dart';
 import '../layout/responsive_layout.dart';
 
-/// Android 液态玻璃外观总开关：**唯一真值**，默认关闭。
+/// 液态玻璃外观总开关：**唯一真值**，默认关闭。
 ///
 /// 由设置页开关与冷启动载入写入；`app.dart` 的 `MaterialApp.builder` 通过
 /// [ValueListenableBuilder] 订阅它，切换时即时重建玻璃宿主层。
 /// 关闭时界面与未接入玻璃前完全一致（见 `GlassLayer`）。
 final ValueNotifier<bool> kLiquidGlassEnabled = ValueNotifier<bool>(false);
 
+bool _windowsGlassStartupReady = false;
+bool? _pendingWindowsGlassEnabled;
+
+/// 更新玻璃运行态。Windows 冷启动在原生首帧提交前暂存用户偏好，避免首屏
+/// 过早创建 prism 组件；首帧信号到达后再一次性生效。
+void setLiquidGlassEnabled(bool enabled) {
+  if (defaultTargetPlatform == TargetPlatform.windows &&
+      !_windowsGlassStartupReady) {
+    _pendingWindowsGlassEnabled = enabled;
+    if (kLiquidGlassEnabled.value) kLiquidGlassEnabled.value = false;
+    return;
+  }
+  _pendingWindowsGlassEnabled = null;
+  kLiquidGlassEnabled.value = enabled;
+}
+
+/// 原生 runner 已提交并解除首帧遮蔽：放行 Windows 玻璃偏好。
+void markWindowsGlassStartupReady() {
+  if (defaultTargetPlatform != TargetPlatform.windows ||
+      _windowsGlassStartupReady) {
+    return;
+  }
+  _windowsGlassStartupReady = true;
+  final pending = _pendingWindowsGlassEnabled;
+  _pendingWindowsGlassEnabled = null;
+  if (pending != null && kLiquidGlassEnabled.value != pending) {
+    kLiquidGlassEnabled.value = pending;
+  }
+}
+
+@visibleForTesting
+void resetWindowsGlassStartupGateForTesting() {
+  _windowsGlassStartupReady = false;
+  _pendingWindowsGlassEnabled = null;
+  kLiquidGlassEnabled.value = false;
+}
+
 /// 当前构建/平台是否支持液态玻璃：Android 手机版与 Windows 桌面版，TV 排除。
 ///
-/// Windows 能用的前提是 [GlassLayer] 的「首帧后才挂载宿主」策略。prism 的
-/// `LiquidGlassHost` 每帧都会同步光栅化整帧背景做采样（见 glass_layer.dart
-/// 的说明与实测数据）；若随首帧一起挂上，启动 16 秒内 CPU 持续满载、
-/// 内存涨到 533MB、界面白屏数秒。
+/// Windows 能用的前提是 [GlassLayer] 等待原生 `firstFrameCommitted` 信号再挂宿主。
+/// prism 的 `LiquidGlassHost` 每帧都会同步光栅化整帧背景做采样（见 glass_layer.dart
+/// 的说明与实测数据）；Dart 的首帧回调并不代表引擎已经提交首帧，不能用它替代原生信号。
 ///
-/// ⚠️ 改动这里之前先读 glass_layer.dart：**不要**把宿主改回随首帧挂载，也
-/// **不要**用「延迟写 kLiquidGlassEnabled」来规避 —— 那会让整棵子树从非玻璃
-/// 分支切到玻璃分支，实测比直接挂更慢（延迟 1.4s 后仍是白屏）。
+/// ⚠️ Windows 冷启动的偏好必须经 [setLiquidGlassEnabled] 暂存，并由原生首帧信号
+/// 统一放行。不要直接写 notifier、按固定时长延迟，或改回只门控宿主：首帧提交
+/// 前若玻璃组件已切换到 prism 分支，仍会阻塞窗口 uncloak。
 ///
 /// TV 构建恒定不支持（kTvBuild 为 const，整条玻璃链路被树摇剔除）。
 /// 平台口径与全仓既有门控一致（走 [defaultTargetPlatform]，与
@@ -80,7 +116,7 @@ Future<void> applyLiquidGlassEnabled(
   bool value,
   SettingsRepository repo,
 ) async {
-  kLiquidGlassEnabled.value = value;
+  setLiquidGlassEnabled(value);
   await repo.setLiquidGlassEnabled(value);
   if (value) {
     kSecondaryPlayerEnabled.value = true;

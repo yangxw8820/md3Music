@@ -14,6 +14,7 @@
 
 #include "flutter_window.h"
 #include "utils.h"
+#include "native_startup_probe.h"
 
 namespace {
 
@@ -185,6 +186,7 @@ void EnsureStartMenuAumidShortcut() {
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
+  native_startup_probe::Log("process_entry");
   // 单实例闸门必须排在一切初始化之前：重复实例只做「唤起已有窗口」，
   // 不建 COM、不写快捷方式、不加载引擎，秒退。
   {

@@ -70,7 +70,9 @@ class AudioFormatUtils {
     return null;
   }
 
-  /// 从文件路径/URL 扩展名推断编码短名（mime 缺失时兜底）。无法识别返回 null。
+  /// 从文件路径/URL 扩展名推断格式短名（mime 缺失时兜底）。无法识别返回 null。
+  /// 按扩展名如实展示容器名：.m4a 显示 M4A（不再猜成内部编码 AAC），
+  /// 裸 .aac 流才显示 AAC。
   static String? codecLabelFromPath(String? url, String? localPath) {
     String? ext;
     for (final p in [localPath, url]) {
@@ -86,7 +88,7 @@ class AudioFormatUtils {
     const map = {
       'flac': 'FLAC',
       'mp3': 'MP3',
-      'm4a': 'AAC',
+      'm4a': 'M4A',
       'aac': 'AAC',
       'opus': 'OPUS',
       'ogg': 'OGG',

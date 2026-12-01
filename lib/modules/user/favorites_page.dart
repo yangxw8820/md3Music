@@ -4,7 +4,6 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:dpad/dpad.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:m3e_core/m3e_core.dart' hide M3EPullToRefreshIndicator;
-import 'package:prism_ui/prism_ui.dart' as prism;
 import '../../widgets/m3e_pull_to_refresh_fixed.dart';
 import '../../widgets/md3_pull_to_refresh.dart';
 import 'package:provider/provider.dart';
@@ -12,7 +11,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/build_flags.dart';
 import '../../core/services/player_frame_driver.dart';
-import '../../core/glass/glass_mode.dart';
 import '../../core/layout/adaptive_content_grid.dart';
 import '../../core/layout/glass_dock_raise.dart';
 import '../../core/layout/adaptive_navigator.dart';
@@ -57,23 +55,11 @@ class _FavoritesPageState extends State<FavoritesPage>
     with SingleTickerProviderStateMixin {
   late TabController _tabController;
 
-  /// 各 tab 列表的顶部内衬：玻璃态把「状态栏 + 工具栏 + 页签区」总高垫进
-  /// 列表内部。放在滚动视图里而不是 body 顶部固定占位——后者会让内容永远
-  /// 滚不到页签后面，玻璃就透不出内容。
-  double get _listTopInset => glassAppBarFloats()
-      ? MediaQuery.viewPaddingOf(context).top +
-            kToolbarHeight +
-            _tabStripHeight(context)
-      : 0;
+  /// 页签是否随滚动收起（上滑滚走、下滑回顶再出现）。
+  bool _tabsCollapsed = false;
 
-  /// 页签条高度：玻璃态换成 prism NavigationDock，比 Material TabBar 高，
-  /// body 顶部补偿必须跟着变，否则页签会压住第一行内容。
-  double _tabStripHeight(BuildContext context) =>
-      kLiquidGlassSupported && kLiquidGlassEnabled.value
-      ? prism.NavigationDock.heightOf(context) + 8
-      : const TabBar(
-          tabs: [Tab(text: '歌单'), Tab(text: '专辑'), Tab(text: '歌手')],
-        ).preferredSize.height;
+  /// 页签现在位于列表上方、不再覆盖列表，列表顶部内衬恒为 0。
+  double get _listTopInset => 0;
 
   // 歌单
   List<KugouPlaylistBrief> _playlists = [];
@@ -959,10 +945,13 @@ class _FavoritesPageState extends State<FavoritesPage>
     });
   }
 
-  /// tab 切换完成后自动退出批量管理模式（避免歌单/专辑选中错位）
+  /// tab 切换完成后重建页签选中态，并自动退出批量管理模式（避免歌单/专辑选中错位）
   void _onTabChanged() {
-    if (!_tabController.indexIsChanging && _isManaging) {
-      _exitManageMode();
+    if (_tabController.indexIsChanging) return;
+    if (_isManaging) {
+      _exitManageMode(); // 内部已 setState
+    } else if (mounted) {
+      setState(() {}); // 页签移入 body 后由父页重建选中态
     }
   }
 
@@ -1077,6 +1066,46 @@ class _FavoritesPageState extends State<FavoritesPage>
 
   // ==================== UI构建 ====================
 
+  /// 页签条：从原 AppBar.bottom 原样提取，参数全部保留。
+  Widget _buildTabStrip(TextTheme textTheme) {
+    return GlassTabBar(
+      labels: const ['歌单', '专辑', '歌手'],
+      selectedIndex: _tabController.index,
+      // 横滑时父页不一定重绘，指示器交给组件自己跟 controller 走。
+      indexAnimation: _tabController.animation,
+      indexOf: () => _tabController.index,
+      onSelect: (index) => _tabController.animateTo(index),
+      materialBuilder: () => TabBar(
+        controller: _tabController,
+        // 图标与文字都比顶栏标题小一档；分组标题（_GroupSection）再小一档
+        labelStyle: textTheme.labelMedium?.copyWith(
+          fontWeight: FontWeight.w600,
+        ),
+        unselectedLabelStyle: textTheme.labelMedium,
+        labelPadding: const EdgeInsets.symmetric(
+          vertical: AppSpacing.xxs,
+        ),
+        tabs: const [
+          Tab(
+            height: 52,
+            icon: Icon(Icons.queue_music, size: 18),
+            text: '歌单',
+          ),
+          Tab(
+            height: 52,
+            icon: Icon(Icons.album, size: 18),
+            text: '专辑',
+          ),
+          Tab(
+            height: 52,
+            icon: Icon(Icons.person, size: 18),
+            text: '歌手',
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
@@ -1119,78 +1148,77 @@ class _FavoritesPageState extends State<FavoritesPage>
                     : _deleteSelectedPlaylists,
               ),
           ],
-          bottom: GlassTabBar(
-            labels: const ['歌单', '专辑', '歌手'],
-            selectedIndex: _tabController.index,
-            // 横滑时父页不一定重绘，指示器交给组件自己跟 controller 走。
-            indexAnimation: _tabController.animation,
-            indexOf: () => _tabController.index,
-            onSelect: (index) => _tabController.animateTo(index),
-            materialBuilder: () => TabBar(
-              controller: _tabController,
-              // 图标与文字都比顶栏标题小一档；分组标题（_GroupSection）再小一档
-              labelStyle: textTheme.labelMedium?.copyWith(
-                fontWeight: FontWeight.w600,
-              ),
-              unselectedLabelStyle: textTheme.labelMedium,
-              labelPadding: const EdgeInsets.symmetric(
-                vertical: AppSpacing.xxs,
-              ),
-              tabs: const [
-                Tab(
-                  height: 52,
-                  icon: Icon(Icons.queue_music, size: 18),
-                  text: '歌单',
-                ),
-                Tab(
-                  height: 52,
-                  icon: Icon(Icons.album, size: 18),
-                  text: '专辑',
-                ),
-                Tab(
-                  height: 52,
-                  icon: Icon(Icons.person, size: 18),
-                  text: '歌手',
-                ),
-              ],
-            ),
-          ),
         ),
-        body: Column(
-          children: [
-            // 注意：**不能**用固定高度占位避让顶栏 —— 内容会被永久挡在页签
-            // 下方、滚不到栏后面，页签玻璃就只剩一片底色（真机反馈
-            // 「页签底下透不过内容」）。顶部内衬下沉到各 tab 的列表内部
-            // （见 _listTopInset 的使用处）。
-            // 监听 dio 拦截器维护的全局网络状态：任意 dio 请求失败 → 显示 banner
-            ValueListenableBuilder<bool>(
-              valueListenable: KugouApiClient.networkReachable,
-              builder: (context, reachable, _) {
-                if (reachable) return const SizedBox.shrink();
-                return OfflineBanner(
-                  lastSyncTime: _lastSyncTime,
-                  onRetry: _retryFromBanner,
-                );
-              },
-            ),
-            Expanded(
-              // 大屏限宽：桌面/平板把 1936px 的窗口铺满会让单行拉到 1700px，
-              // 行尾图标被甩到最右、视线横跨整屏（用户反馈「不够高级」的
-              // 主要来源之一）。与其它页面同走 ContentWidth（92% 居中，
-              // 手机端无变化），只做限宽、不改任何行结构或交互。
-              child: ContentWidth(
-                child: TabBarView(
-                  controller: _tabController,
-                  physics: const TabSnapPhysics(),
-                  children: [
-                    _buildPlaylistsTab(),
-                    _buildAlbumsTab(),
-                    _buildArtistsTab(),
-                  ],
+        body: NotificationListener<ScrollNotification>(
+          onNotification: (notification) {
+            // 只看纵向滚动：TabBarView 横滑切 tab 的 PageView 滚动要放过。
+            if (notification.metrics.axis != Axis.vertical) return false;
+            final double pixels = notification.metrics.pixels;
+            // 滞回：>120 才收起、<20 才展开，中间区不动，避免临界抖动。
+            // 只在目标态与当前态不同时 setState，禁止每帧重建。
+            if (pixels > 120 && !_tabsCollapsed) {
+              setState(() => _tabsCollapsed = true);
+            } else if (pixels < 20 && _tabsCollapsed) {
+              setState(() => _tabsCollapsed = false);
+            }
+            return false; // 继续冒泡，下拉刷新等组件仍依赖该通知
+          },
+          child: Column(
+            children: [
+              // 玻璃态 body 延伸到顶栏下，必须把「状态栏 + 工具栏」高度垫出来；
+              // 非玻璃态 body 已在 AppBar 下方，高度为 0。
+              SizedBox(
+                width: double.infinity,
+                height: glassAppBarFloats()
+                    ? MediaQuery.viewPaddingOf(context).top + kToolbarHeight
+                    : 0,
+              ),
+              // 可折叠页签：与下方 TabBarView 同走 ContentWidth，保证胶囊
+              // 与列表内容左右基线一致。收起时高度归 0，Expanded 自动长高。
+              ContentWidth(
+                child: AnimatedSize(
+                  duration: const Duration(milliseconds: 200),
+                  curve: Curves.easeInOut,
+                  clipBehavior: Clip.hardEdge,
+                  alignment: Alignment.topCenter,
+                  child: _tabsCollapsed
+                      ? const SizedBox(width: double.infinity)
+                      : SizedBox(
+                          width: double.infinity,
+                          child: _buildTabStrip(textTheme),
+                        ),
                 ),
               ),
-            ),
-          ],
+              // 监听 dio 拦截器维护的全局网络状态：任意 dio 请求失败 → 显示 banner
+              ValueListenableBuilder<bool>(
+                valueListenable: KugouApiClient.networkReachable,
+                builder: (context, reachable, _) {
+                  if (reachable) return const SizedBox.shrink();
+                  return OfflineBanner(
+                    lastSyncTime: _lastSyncTime,
+                    onRetry: _retryFromBanner,
+                  );
+                },
+              ),
+              Expanded(
+                // 大屏限宽：桌面/平板把 1936px 的窗口铺满会让单行拉到 1700px，
+                // 行尾图标被甩到最右、视线横跨整屏（用户反馈「不够高级」的
+                // 主要来源之一）。与其它页面同走 ContentWidth（92% 居中，
+                // 手机端无变化），只做限宽、不改任何行结构或交互。
+                child: ContentWidth(
+                  child: TabBarView(
+                    controller: _tabController,
+                    physics: const TabSnapPhysics(),
+                    children: [
+                      _buildPlaylistsTab(),
+                      _buildAlbumsTab(),
+                      _buildArtistsTab(),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

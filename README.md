@@ -435,6 +435,7 @@ A: 该开关仅在魅族 Flyme 机型上出现（由设备能力探测决定）�
 - [ColorOS-Live-Lyrics-Bridge](https://github.com/Andrea-lyz/ColorOS-Live-Lyrics-Bridge) — ColorOS 息屏歌词桥接（lyricInfo 开放协议参考）
 - [AM-Lyrics-for-Flyme](https://github.com/liz963/AM-Lyrics-for-Flyme) / [FlymeLyricBridge](https://github.com/linjunyou04/FlymeLyricBridge) — 魅族 Flyme 状态栏歌词的独立实现，用于机制交叉验证
 - [dwj20011206](https://github.com/dwj20011206) — 酷狗式状态栏歌词（悬浮窗实现、横竖屏独立宽度，PR #258）
+- [WhiteMoon319](https://github.com/WhiteMoon319) — SuperLyricApi 4.0 整首文档发布适配（PR #259）
 - [m3e\_core](https://github.com/Mudit200408/m3e_core) — MD3E UI核心库
 - [m3\_expressive](https://github.com/fabric-apps/m3_expressive) — MD3E 补充组件（M3UndoPill 撤销条、容器变换转场）
 - [MaterialKolor](https://github.com/jordond/MaterialKolor) — 莫奈取色 / Material Design 3 动态配色
@@ -469,6 +470,7 @@ A: 该开关仅在魅族 Flyme 机型上出现（由设备能力探测决定）�
   <a href="https://github.com/WeiErLiTeo"><img src="https://avatars.githubusercontent.com/u/222311740?v=4&s=80" width="80" height="80" alt="WeiErLiTeo" title="WeiErLiTeo" /></a>
   <a href="https://github.com/YYan99"><img src="https://avatars.githubusercontent.com/u/74341446?v=4&s=80" width="80" height="80" alt="YYan99" title="YYan99" /></a>
   <a href="https://github.com/dwj20011206"><img src="https://avatars.githubusercontent.com/u/227370700?v=4&s=80" width="80" height="80" alt="dwj20011206" title="dwj20011206" /></a>
+  <a href="https://github.com/WhiteMoon319"><img src="https://avatars.githubusercontent.com/u/194059949?v=4&s=80" width="80" height="80" alt="WhiteMoon319" title="WhiteMoon319" /></a>
 </p>
 
 ***

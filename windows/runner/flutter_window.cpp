@@ -21,6 +21,7 @@
 #include "resource.h"
 #include "window_corner.h"
 #include "window_placement.h"
+#include "native_startup_probe.h"
 
 namespace {
 using Arguments = flutter::EncodableMap;
@@ -489,6 +490,7 @@ void FlutterWindow::SaveWindowPlacement() {
 }
 
 bool FlutterWindow::OnCreate() {
+  native_startup_probe::Log("window_created");
   if (!Win32Window::OnCreate()) {
     return false;
   }
@@ -507,6 +509,10 @@ bool FlutterWindow::OnCreate() {
   tray_channel_ =
       std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
           flutter_controller_->engine()->messenger(), "md3music/window_tray",
+          &flutter::StandardMethodCodec::GetInstance());
+  startup_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(), "md3music/startup",
           &flutter::StandardMethodCodec::GetInstance());
   tray_channel_->SetMethodCallHandler(
       [this](const flutter::MethodCall<flutter::EncodableValue>& call,
@@ -994,19 +1000,30 @@ bool FlutterWindow::OnCreate() {
   const BOOL cloak = TRUE;
   const bool startup_cloaked = SUCCEEDED(DwmSetWindowAttribute(
       GetHandle(), DWMWA_CLOAK, &cloak, sizeof(cloak)));
+  native_startup_probe::Log("cloak_result",
+                            startup_cloaked ? "ok" : "failed");
   if (startup_cloaked) {
     ShowWindow(GetHandle(), startup_maximized_ ? SW_SHOWMAXIMIZED
                                               : SW_SHOWNORMAL);
   }
   flutter_controller_->engine()->SetNextFrameCallback([this, startup_cloaked]() {
+    native_startup_probe::Log("first_frame_callback",
+                              startup_cloaked ? "cloaked" : "shown_fallback");
     if (startup_cloaked) {
       // 最终尺寸首帧已提交，直接呈现，不加定时等待或纯色遮罩。
       const BOOL uncloak = FALSE;
       DwmSetWindowAttribute(GetHandle(), DWMWA_CLOAK, &uncloak, sizeof(uncloak));
+      native_startup_probe::Log("uncloak_done");
     } else {
       // 不支持 DWM 隐藏时保留原来的首帧显示方式。
       ShowWindow(GetHandle(), startup_maximized_ ? SW_SHOWMAXIMIZED
                                                 : SW_SHOWNORMAL);
+    }
+    if (startup_channel_) {
+      startup_channel_->InvokeMethod(
+          "firstFrameCommitted",
+          std::make_unique<flutter::EncodableValue>());
+      native_startup_probe::Log("first_frame_signal_sent");
     }
     startup_maximized_ = false;
   });
@@ -1053,6 +1070,7 @@ void FlutterWindow::OnDestroy() {
   lyric_channel_.reset();
   message_channel_.reset();
   tray_channel_.reset();
+  startup_channel_.reset();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }

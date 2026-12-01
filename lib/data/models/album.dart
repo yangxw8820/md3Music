@@ -48,6 +48,7 @@ class Album {
     String? artworkUri,
     int? songCount,
     int? year,
+    String? globalCollectionId,
   }) {
     return Album(
       id: id ?? this.id,
@@ -56,6 +57,7 @@ class Album {
       artworkUri: artworkUri ?? this.artworkUri,
       songCount: songCount ?? this.songCount,
       year: year ?? this.year,
+      globalCollectionId: globalCollectionId ?? this.globalCollectionId,
     );
   }
 

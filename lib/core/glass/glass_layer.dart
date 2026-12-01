@@ -1,8 +1,9 @@
-import 'dart:async';
-
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, TargetPlatform;
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/prism_ui.dart' as prism;
 
+import 'glass_mode.dart';
 import 'glass_style.dart';
 
 /// 液态玻璃宿主层：包裹整棵 App 内容。
@@ -12,26 +13,23 @@ import 'glass_style.dart';
 /// 关闭时原样返回 [child]：零额外开销、不引入任何 InheritedWidget，
 /// 保证关闭状态下界面与未接入前完全一致。
 ///
-/// ## 为什么宿主晚一帧挂载
+/// ## 启动首帧保护
 ///
 /// prism 的 `_LiquidGlassHostLayer.addToScene` 每帧都跑 `_capture()`，内部
 /// 用 `picture.toImageSync()` 同步光栅化整帧背景，再逐采样带做
-/// `saveLayer + ImageFilter.blur`。这套开销在稳定帧里可接受，但**冷启动首帧**
-/// 上马上接宿主，它会与首帧上屏、首屏内容布局抢同一个光栅化时机。
+/// `saveLayer + ImageFilter.blur`。Windows 原生探针确认 Flutter 的 Dart
+/// `first_frame` 不等于引擎真正提交首帧；只等若干 Dart post-frame 回调，宿主
+/// 仍会和触发窗口 uncloak 的引擎首帧争用光栅化。Windows 因此等待原生 runner
+/// 在 `SetNextFrameCallback` 中发来的首帧提交信号。
 ///
-/// 实测（Windows / Intel UHD 630 + GameViewer 虚拟显示器共存，2026-11-27）：
-/// 首帧就挂宿主 → 启动 16 秒内 CPU 持续 65%、内存 533MB、白屏数秒；
-/// 不挂宿主 → CPU 立刻静止、内存 160MB。
-///
-/// 因此这里让宿主**在首帧渲染完成之后**才真正挂上：
-/// - 首帧期间 `enabled` 为 true 也只渲染 `child`（不带捕获层），启动关键路径
-///   与玻璃接入前完全一致；
-/// - 首帧回调后 `setState` 一次挂上宿主与 Scope，此时内容已在屏上，捕获开销
-///   落在后续交互帧。
+/// 因此 Windows 上用户偏好在信号前暂存，玻璃组件与宿主都保持关闭；收到
+/// `firstFrameCommitted` 后才一起启用。信号在原生 uncloak 后送达。其他平台
+/// 保留两帧门控。该门控只保护启动提交，不消除宿主挂载后的持续捕获成本；实测和原生时间线见
+/// `docs/2026-11-27-windows-startup-glass-regression.md` 第十一节。
 ///
 /// 注意：只延迟**宿主挂载**，不延迟 `kLiquidGlassEnabled`。后者会把整棵子树
 /// 从「非玻璃分支」切到「玻璃分支」，触发更重的重建，反而更慢（实测延迟 1.4s
-/// 切开关仍是白屏）。这里 Scope 与 Host 一起在首帧后挂，组件树只重建一次。
+/// 切开关仍是白屏）。这里 Scope 与 Host 一起延迟挂载，组件树只重建一次。
 class GlassLayer extends StatefulWidget {
   const GlassLayer({
     super.key,
@@ -53,23 +51,60 @@ class GlassLayer extends StatefulWidget {
 }
 
 class _GlassLayerState extends State<GlassLayer> {
-  /// 首帧是否已渲染完成。false 期间即使 enabled 也只渲染内容本体。
-  bool _firstFrameDone = false;
+  static const MethodChannel _windowsStartupChannel =
+      MethodChannel('md3music/startup');
+
+  late final bool _waitForWindowsStartupSignal;
+  int _framesRendered = 0;
+  bool _windowsFirstFrameCommitted = false;
 
   @override
   void initState() {
     super.initState();
-    // 首帧光栅化并提交之后才回调，此时再挂宿主不会挤占启动帧。
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || _firstFrameDone) return;
-      setState(() => _firstFrameDone = true);
-    });
+    _waitForWindowsStartupSignal =
+        defaultTargetPlatform == TargetPlatform.windows;
+    if (_waitForWindowsStartupSignal) {
+      _windowsStartupChannel.setMethodCallHandler(_handleWindowsStartupCall);
+    } else {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _advanceFrame());
+    }
+  }
+
+  @override
+  void dispose() {
+    if (_waitForWindowsStartupSignal) {
+      _windowsStartupChannel.setMethodCallHandler(null);
+    }
+    super.dispose();
+  }
+
+  Future<void> _handleWindowsStartupCall(MethodCall call) {
+    if (call.method != 'firstFrameCommitted' || !mounted) {
+      return Future<void>.value();
+    }
+    _windowsFirstFrameCommitted = true;
+    markWindowsGlassStartupReady();
+    if (widget.enabled) setState(() {});
+    return Future<void>.value();
+  }
+
+  void _advanceFrame() {
+    if (!mounted) return;
+    _framesRendered += 1;
+    if (_framesRendered < 2) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _advanceFrame());
+      return;
+    }
+    setState(() {});
   }
 
   @override
   Widget build(BuildContext context) {
     if (!widget.enabled) return widget.child;
-    if (!_firstFrameDone) return widget.child;
+    final startupReady = _waitForWindowsStartupSignal
+        ? _windowsFirstFrameCommitted
+        : _framesRendered >= 2;
+    if (!startupReady) return widget.child;
     return prism.LiquidGlassScope(
       enabled: true,
       quality:

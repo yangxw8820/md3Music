@@ -771,6 +771,55 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
                               ),
                             ),
                         ),
+                          // 专辑元数据（发行时间 / 语言）
+                          // 上游 /kmr/v2/albums 一直在返回 publish_date 与 language，
+                          // 此前模型未接 language、页面也没展示任何一项（discussion #252：
+                          // 「专辑界面介绍更加详细」）。有值才渲染，无值不占位。
+                          if ((_albumDetail?.publishDate != null &&
+                                  _albumDetail!.publishDate!.isNotEmpty) ||
+                              (_albumDetail?.language != null &&
+                                  _albumDetail!.language!.isNotEmpty))
+                            SliverToBoxAdapter(
+                              child: Padding(
+                                padding: const EdgeInsets.fromLTRB(
+                                    AppSpacing.lg, AppSpacing.sm, AppSpacing.lg, AppSpacing.none),
+                                child: Container(
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: AppSpacing.md, vertical: AppSpacing.sm),
+                                  decoration: BoxDecoration(
+                                    color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.5),
+                                    borderRadius: AppRadius.mdAll,
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      if (_albumDetail?.publishDate != null &&
+                                          _albumDetail!.publishDate!.isNotEmpty)
+                                        _buildAlbumMetaRow(
+                                          context,
+                                          icon: Icons.event_outlined,
+                                          label: '发行时间',
+                                          value: _albumDetail!.publishDate!,
+                                        ),
+                                      if (_albumDetail?.publishDate != null &&
+                                          _albumDetail!.publishDate!.isNotEmpty &&
+                                          _albumDetail?.language != null &&
+                                          _albumDetail!.language!.isNotEmpty)
+                                        const Gap(AppSpacing.sm),
+                                      if (_albumDetail?.language != null &&
+                                          _albumDetail!.language!.isNotEmpty)
+                                        _buildAlbumMetaRow(
+                                          context,
+                                          icon: Icons.translate_outlined,
+                                          label: '语言',
+                                          value: _albumDetail!.language!,
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
                           // 专辑介绍
                           if (description != null && description.isNotEmpty)
                             SliverToBoxAdapter(
@@ -988,6 +1037,29 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
                   ],
                 ),
       ),
+    );
+  }
+
+  /// 专辑元数据一行（标签 + 值），用于发行时间 / 语言等详情展示。
+  /// 样式与「专辑介绍」卡片内的标签行保持一致（labelLarge + onSurfaceVariant）。
+  Widget _buildAlbumMetaRow(
+    BuildContext context, {
+    required IconData icon,
+    required String label,
+    required String value,
+  }) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return Row(
+      children: [
+        Icon(icon, size: 16, color: colorScheme.onSurfaceVariant),
+        const Gap(AppSpacing.sm),
+        Text(
+          '$label：$value',
+          style: Theme.of(context).textTheme.labelLarge?.copyWith(
+            color: colorScheme.onSurfaceVariant,
+          ),
+        ),
+      ],
     );
   }
 

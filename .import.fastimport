@@ -34912,3 +34912,168 @@ fix(widget): 兜底封面链路补齐小组件同步，无封面时清空避免�
 编译验证：:app:compileLiteReleaseKotlin BUILD SUCCESSFUL；打包后装机，日志确认
 小组件恢复正常显示（artNull=false），用户复测确认「正常显示了」。
 from :3235
+commit refs/heads/rust-local-force
+mark :3237
+author vcexml <3356141621@qq.com> 1796023398 +0800
+committer vcexml <3356141621@qq.com> 1796023398 +0800
+data 118
+feat(album): 专辑详情页展示发行时间与语言，修复 copyWith 丢 globalCollectionId（discussion #252）
+from :3236
+commit refs/heads/rust-local-force
+mark :3238
+author vcexml <3356141621@qq.com> 1796030572 +0800
+committer vcexml <3356141621@qq.com> 1796030959 +0800
+data 1129
+fix(glass): Windows 玻璃改等原生首帧信号再挂载，修复首屏白屏七八秒
+
+开启液态玻璃时 GlassLayer 原先在 Dart 首帧回调后就挂 prism 玻璃宿主，但 Dart first_frame 不等于引擎真正提交首帧；带捕获的那一帧正是触发 uncloak 的引擎首帧，prism 每帧 toImageSync 全屏捕获与首帧提交抢光栅化，首帧被挤到 7.4s（玻璃关 2.1s），表现为窗口先出现、预览白屏、七八秒才出内容。
+
+- glass_mode.dart：Windows 冷启动偏好经 setLiquidGlassEnabled 暂存，markWindowsGlassStartupReady 在原生首帧信号到达后统一放行
+- glass_layer.dart：Windows 等待 MethodChannel md3music/startup 的 firstFrameCommitted 信号再挂宿主；其他平台保留两帧门控
+- windows/runner：原生启动探针 native_startup_probe.h + SetNextFrameCallback 首帧回调发信号（uncloak 后送达）
+- glass_layer_startup_test.dart：启动门控时序测试
+- 排查文档第十一节与 windows-desktop.md：记录真实结论与踩坑
+
+实测玻璃开引擎首帧 1989/2159ms（修复前 5900~7440ms），与玻璃关持平。
+from :3237
+commit refs/heads/rust-local-force
+mark :3239
+author vcexml <3356141621@qq.com> 1796031486 +0800
+committer vcexml <3356141621@qq.com> 1796031486 +0800
+data 173
+fix(settings): 移除液态玻璃「Windows 便携版启动会变慢」过时提示
+
+原生首帧信号门控修复后玻璃开启不再拖慢启动，该提示已失实。
+from :3238
+commit refs/heads/rust-local-force
+mark :3240
+author vcexml <3356141621@qq.com> 1796031492 +0800
+committer vcexml <3356141621@qq.com> 1796031492 +0800
+data 214
+refactor(settings): 主题模式三档合并为一行显示
+
+浅色/深色/跟随系统三个芯片同排，ThemeMode 三态显式映射避免 values[index] 错位；跟随CarWith 保留为手机端正交开关。
+from :3239
+commit refs/heads/rust-local-force
+mark :3241
+author vcexml <3356141621@qq.com> 1796032658 +0800
+committer vcexml <3356141621@qq.com> 1796032658 +0800
+data 77
+fix(audio): 本地 m4a 音质徽章按容器名显示 M4A，不再误报 AAC
+from :3240
+commit refs/heads/rust-local-force
+mark :3242
+author github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1796046662 +0000
+committer github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1796046662 +0000
+data 32
+chore: update GitHub star trend
+from :3241
+commit refs/heads/rust-local-force
+mark :3243
+author vcexml <3356141621@qq.com> 1796086246 +0800
+committer vcexml <3356141621@qq.com> 1796086246 +0800
+data 88
+fix(audio): 本地 m4a 音质徽章直接显示 M4A，不再按码率推断为高音质
+from :3242
+commit refs/heads/rust-local-force
+mark :3244
+author vcexml <3356141621@qq.com> 1796090706 +0800
+committer vcexml <3356141621@qq.com> 1796090706 +0800
+data 614
+feat(favorites): 收藏页页签随页面滚动收起——上滑完全滚走、回顶恢复
+
+页签从 AppBar.bottom 移入 body 顶部：NotificationListener 只认纵向滚动（放过 TabBarView 横滑），pixels>120 收起、<20 展开（滞回防抖，仅目标态变化时 setState）；AnimatedSize 200ms easeInOut 折叠过渡，收起时高度归 0、列表自动长高。页签与 TabBarView 同走 ContentWidth 左右基线对齐；_listTopInset 恒 0（页签不再覆盖列表）；_onTabChanged 补 setState 保证选中态重建。玻璃透出、GlassTopMask、extendBodyBehindAppBar 均保留。
+from :3243
+commit refs/heads/rust-local-force
+mark :3245
+author vcexml <3356141621@qq.com> 1796090706 +0800
+committer vcexml <3356141621@qq.com> 1796090706 +0800
+data 706
+feat(library): 本地音乐页搜索栏上滑收纳为图标+筛选排序一行
+
+搜索框+分类行（原 AppBar.bottom）下沉为 body 内 AnimatedSize 可折叠 header（200ms easeInOut Clip.hardEdge）；滚动同阈值 120/20 滞回，折叠前先撤输入焦点防输入法悬空。折叠态搜索图标追加进顶栏 actions，与随机/定位/排序/Folders 同排，点击先展开 header 再 requestFocus（TV 走 _expandTvSearch 同理，TV 下避免与分类行首图标重复）。appBarTotalHeight 简化为状态栏+工具栏（分类区高度不再计入，避免折叠留白/展开压内容），删除无引用的 _headerHeight 与 dart:math import。玻璃透出与 TV 门控保留。
+from :3244
+commit refs/heads/rust-local-force
+mark :3246
+author vcexml <3356141621@qq.com> 1796092261 +0800
+committer vcexml <3356141621@qq.com> 1796092261 +0800
+data 397
+fix(library): 各分类列表不再垫顶栏高度，修复安卓页签与首曲间距过大
+
+分类区已移入 body 内可折叠 header，列表从 header 下方开始；此前玻璃态按状态栏+工具栏给各列表页垫 topInset，安卓状态栏比普通内衬高出一截，表现为页签与首曲之间空隙过大（Windows 无状态栏故正常）。5 处 topInset 统一改为 0。
+from :3245
+commit refs/heads/rust-local-force
+mark :3247
+author vcexml <3356141621@qq.com> 1796092298 +0800
+committer vcexml <3356141621@qq.com> 1796092298 +0800
+data 377
+fix(library): 桌面端顶栏随机/定位/排序按钮不随横屏方向隐藏
+
+SongsToolbarActions 的显隐条件含 !isLandscape，Windows 窗口方向恒为横屏导致便携版本地音乐顶栏没有随机/定位/排序三个按钮（手机正常）。曲目页与本地收藏页两处条件改为 (!isLandscape || isDesktopPlatform)，桌面平台不受方向限制。
+from :3246
+commit refs/heads/rust-local-force
+mark :3248
+author vcexml <3356141621@qq.com> 1796094504 +0800
+committer vcexml <3356141621@qq.com> 1796094504 +0800
+data 179
+chore(update): 关于页官网地址改为 md3music.ccwu.cc
+
+updateOfficialWebsiteUrl 是全版本「关于」页官网入口的唯一来源，改为 https://md3music.ccwu.cc/。
+from :3247
+commit refs/heads/rust-local-force
+mark :3249
+author vcexml <3356141621@qq.com> 1796095699 +0800
+committer vcexml <3356141621@qq.com> 1796095699 +0800
+data 401
+发现页区块默认全部显示并重调默认顺序
+
+- 移除移动端默认隐藏逻辑，全平台默认五个区块全部显示
+- 枚举顺序改为 personalFm、daily、newSongs、newAlbums、homeDiscover
+- 简化 platformDefaults 为常量配置，不再依赖平台判断
+- 宽屏左右配对改为（每日，新歌）与（新碟，刷歌）
+- 同步更新测试断言与拖拽重排参数
+from :3248
+commit refs/heads/rust-local-force
+mark :3250
+author WhiteMoon319 <3287047638@qq.com> 1796086735 +0800
+committer vcexml <3356141621@qq.com> 1796100728 +0800
+data 2588
+feat(lyric): 适配 SuperLyricApi 4.0 的整首文档发布
+
+SuperLyricApi 4.0 把接口从「逐行推送」改成「发布整首文档 + 服务端推钟」：
+宿主只调用 publish(Lyric)/clear()，当前行、播放进度、暂停/停止全部由
+system_server 侧的 PlaybackClock 依 MediaSession 推算。原先的
+SuperLyricHelper.sendLyric(SuperLyricData) 逐行推送路径在 4.0 下已不存在
+（3.x 数据模型只保留在兼容层里，由客户端自动降级，宿主无需感知）。
+
+- 依赖 SuperLyricApi 3.4 → 4.0；proguard keep 由 com.hchen.superlyricapi.*
+  放宽到 .**，覆盖 v4/model/wire 子包
+- 新增 SuperLyricPublisher：publish/clear/status 在后台单线程串行执行
+  （Binder + @WorkerThread，且切歌时「清空」与「发布新文档」的帧顺序必须
+  与调用顺序一致）；buildLyric 为纯函数，负责把 Dart 载荷收敛成构造器能
+  接受的 Lyric/Line/Word —— 行按 start 升序、时间非负、end 不早于 start、
+  逐字升序，逐字残缺则整行丢弃逐字（残缺文本与行文本对不上，服务端清洗层
+  也会整行丢掉）
+- MethodChannel 由 sendLyric 改为 publishLyric/clearLyric/status；删除
+  3.x 的 SuperLyricHelper.registerPublisher（4.0 由 AAR 清单里的
+  superlyricapi_version_code 决定准入等级，首次 publish 自动登记）
+- Dart 侧改为只在歌词就绪 / 切歌 / 推送偏好变化 / 元数据回写 / 过滤口径
+  变化这五个点发整首文档，行切换不再推送；去重签名包含歌词内容，避免
+  「初稿 LRC → 终稿 KRC」行数与前末行起始时间完全相同被误判为重复而丢掉
+  逐字数据；行尾按下一行起点截断，符合服务端行时序校验
+- 无歌、无有效歌词行、曲名空白时改为 clear：空白曲名会被服务端按
+  REJECTED_MALFORMED 拒收
+- 新增 11 个 JVM 单测，覆盖行序、负时间、end 倒挂、逐字乱序、残缺逐字、
+  空白曲名/空行拒发与 400 行 × 20 逐字的全量文档
+
+验证：
+- dart analyze：0 error（仅剩改动前既有的一条 info）
+- :app:compileLiteDebugKotlin / :app:compileFullDebugKotlin：通过
+- :app:testFullDebugUnitTest：166 项全绿（含新增 11 项）
+- :app:assembleLiteRelease（R8 + 资源收缩 + lintVital）：通过；产物清单内
+  superlyricapi_version_code=40，即服务端按 V4 准入
+- 真机行为（整首显示、逐字、切歌/seek、翻译/罗马音切换、无词清空）需在
+  装有 SuperLyric 的设备上确认
+
+Co-authored-by: vcexml <3356141621@qq.com>
+from :3249

@@ -28,13 +28,19 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
-  test('默认前三项开启，新歌与新碟关闭；与 Tab 配置隔离', () async {
+  test('默认五个区块全显示，顺序为 FM/每日/新歌/新碟/刷歌；与 Tab 配置隔离', () async {
     final config = await DiscoverSectionConfig.load();
-    expect(config.visible, DiscoverSection.values.take(3).toList());
-    expect(config.order, DiscoverSection.values);
+    expect(config.visible, DiscoverSection.values);
+    expect(config.order, [
+      DiscoverSection.personalFm,
+      DiscoverSection.daily,
+      DiscoverSection.newSongs,
+      DiscoverSection.newAlbums,
+      DiscoverSection.homeDiscover,
+    ]);
     await config.toggle(DiscoverSection.newSongs).save();
     final restored = await DiscoverSectionConfig.load();
-    expect(restored.hidden, {DiscoverSection.newAlbums});
+    expect(restored.hidden, {DiscoverSection.newSongs});
     expect((await SharedPreferences.getInstance()).getKeys(), {DiscoverSectionConfig.preferenceKey});
   });
 
@@ -57,7 +63,7 @@ void main() {
 
   test('上下拖动语义正确，顺序与开关作为同一快照跨重载保留', () async {
     var config = const DiscoverSectionConfig(hidden: {});
-    config = config.reorder(4, 1).toggle(DiscoverSection.daily);
+    config = config.reorder(3, 1).toggle(DiscoverSection.daily);
     await config.save();
     final loaded = await DiscoverSectionConfig.load();
     expect(loaded.order[1], DiscoverSection.newAlbums);
@@ -80,7 +86,7 @@ void main() {
     expect(config.order.length, 5);
     expect(config.hidden, {DiscoverSection.daily});
     await prefs.setString(DiscoverSectionConfig.preferenceKey, '{bad json');
-    expect((await DiscoverSectionConfig.load()).visible, DiscoverSection.values.take(3).toList());
+    expect((await DiscoverSectionConfig.load()).visible, DiscoverSection.values);
   });
 
   test('还原所有设置清除发现页配置但保留登录状态', () async {
@@ -91,7 +97,7 @@ void main() {
     await SettingsRepository().resetAllSettingsToDefaults();
     expect(prefs.containsKey(DiscoverSectionConfig.preferenceKey), isFalse);
     expect(prefs.getString('kugou_current_userid'), 'fixture-user');
-    expect((await DiscoverSectionConfig.load()).visible, DiscoverSection.values.take(3).toList());
+    expect((await DiscoverSectionConfig.load()).visible, DiscoverSection.values);
   });
 
   testWidgets('宽屏保持 FM 整行，四块内容左右等宽配对；编辑只在页尾出现', (tester) async {
@@ -108,10 +114,13 @@ void main() {
     expect(tester.getSize(_cell(DiscoverSection.personalFm)).width, 1200);
     expect(daily.width, 600);
     expect(home.width, 600);
-    expect(daily.top, home.top);
-    expect(songs.top, albums.top);
+    // 新默认顺序 FM/每日/新歌/新碟/刷歌 → 左右配对为
+    // (每日, 新歌) 与 (新碟, 刷歌)
+    expect(daily.top, songs.top);
+    expect(albums.top, home.top);
     expect(songs.width, albums.width);
-    expect(albums.left, 600);
+    expect(songs.left, 600);
+    expect(home.left, 600);
     final edit = find.byKey(const ValueKey('discover-edit'));
     expect(edit.hitTestable(), findsNothing);
     await tester.drag(find.byType(CustomScrollView), const Offset(0, -900));
@@ -126,7 +135,7 @@ void main() {
     tester.view.physicalSize = const Size(390, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    final config = const DiscoverSectionConfig(hidden: {}).reorder(0, 4).toggle(DiscoverSection.homeDiscover);
+    final config = const DiscoverSectionConfig(hidden: {}).reorder(0, 5).toggle(DiscoverSection.homeDiscover);
     await tester.pumpWidget(_layout(config, () {}));
     await tester.pumpAndSettle();
     expect(_cell(DiscoverSection.homeDiscover), findsNothing);
@@ -164,14 +173,14 @@ void main() {
     await tester.pumpAndSettle();
     expect((await DiscoverSectionConfig.load()).hidden, {DiscoverSection.newAlbums});
     final list = tester.widget<M3EReorderableDismissibleList>(find.byType(M3EReorderableDismissibleList));
-    list.onReorder(4, 1);
+    list.onReorder(3, 1);
     await tester.pumpAndSettle();
     expect((await DiscoverSectionConfig.load()).order[1], DiscoverSection.newAlbums);
     expect(config.hidden, {DiscoverSection.newAlbums});
     await tester.tap(find.text('重置'));
     await tester.pumpAndSettle();
-    expect(config.visible, DiscoverSection.values.take(3).toList());
-    expect((await DiscoverSectionConfig.load()).visible, DiscoverSection.values.take(3).toList());
+    expect(config.visible, DiscoverSection.values);
+    expect((await DiscoverSectionConfig.load()).visible, DiscoverSection.values);
     expect(tester.takeException(), isNull);
   });
 }

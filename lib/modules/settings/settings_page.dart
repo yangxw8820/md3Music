@@ -6,6 +6,7 @@ import 'package:dpad/dpad.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:m3e_core/m3e_core.dart';
+import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:md3music/core/utils/RegionWrap.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
@@ -59,6 +60,8 @@ import '../../widgets/glass/glass_dialog.dart';
 import '../../widgets/glass/glass_sheet.dart';
 import '../../widgets/glass/glass_top_mask.dart';
 import '../../widgets/scroll_aware_app_bar.dart';
+// prism 只用于玻璃质量档枚举（与 material_ui 大量重名，必须前缀导入）。
+import 'package:prism_ui/prism_ui.dart' as prism;
 import '../../widgets/player_seek_bar.dart';
 import '../../widgets/tv_dropdown_menu.dart';
 import '../../core/theme/app_dimens.dart';
@@ -335,7 +338,7 @@ class _SettingsPageState extends State<SettingsPage>
   String _startupAutoPlaySource = 'resume';
   // 起播后连带推起完整播放页（默认开启）
   bool _startupAutoPlayOpenPage = true;
-  // 设备 Android SDK 版本（SuperLyricApi 3.4 要求 API 26+，低于此禁用该协议选项）
+  // 设备 Android SDK 版本（SuperLyricApi 4.0 要求 API 26+，低于此禁用该协议选项）
   int? _androidSdkVersion;
 
   /// SuperLyric 是否受支持：API 26+（Android 8.0+）。未知时默认放行，避免误禁用。
@@ -3114,8 +3117,9 @@ class _SettingsPageState extends State<SettingsPage>
         // ⚠️ 既有坑（改造前后都成立）：按钮顺序与 ThemeMode.index
         // （system=0 / light=1 / dark=2）不一致，必须显式映射，
         // 不能 ThemeMode.values[index]，否则切换错位。
-        // 第一排：浅色 / 深色 一组互斥单选。停在「跟随系统 / 跟随CarWith」
-        // 这类自动档时这一排两枚都不亮（selectedIndex = null）。
+        // 第一排：浅色 / 深色 / 跟随系统 三个一档互斥单选，一行显示。
+        // ⚠️ 按钮顺序与 ThemeMode.index（system=0 / light=1 / dark=2）不一致，
+        // 必须显式映射，不能 ThemeMode.values[index]，否则切换错位。
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
           child: M3EToggleButtonGroup(
@@ -3128,108 +3132,85 @@ class _SettingsPageState extends State<SettingsPage>
                 label: Text('深色'),
                 icon: Icon(Icons.dark_mode),
               ),
+              M3EToggleButtonGroupAction(
+                label: Text('跟随系统'),
+                icon: Icon(Icons.brightness_auto),
+              ),
             ],
             selectedIndex: switch (currentMode) {
               ThemeMode.light => 0,
               ThemeMode.dark => 1,
-              _ => null,
+              ThemeMode.system => 2,
             },
             onSelectedIndexChanged: (index) {
               if (index == null) return;
-              const modes = [ThemeMode.light, ThemeMode.dark];
+              const modes = [
+                ThemeMode.light,
+                ThemeMode.dark,
+                ThemeMode.system,
+              ];
               // 单源：以 ThemeProvider 为准（即时生效 + 自行持久化）
               themeProvider.setThemeMode(modes[index]);
             },
           ),
         ),
-        // 第二排：「跟随系统」与「跟随CarWith」两个各含一枚芯片的组并排 ——
-        // 分成两组（而不是塞进同一组）才允许两枚同时亮：车机连着且系统也深色时，
-        // 两个来源同时成立，同一组互斥就只能显示一个。
-        // 芯片宽度必须由 M3EToggleButtonGroup 量自然宽度：单独拿出来的
-        // M3EToggleButton 会把自己拉满整行，故这里一律用「组」包装。
-        // 外面套 Wrap：车机/窄面板/TV 上放不下就换行，不断版。
-        Padding(
-          padding: const EdgeInsets.fromLTRB(
-            AppSpacing.lg,
-            AppSpacing.xs,
-            AppSpacing.lg,
-            0,
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Wrap(
-                spacing: AppSpacing.xs,
-                runSpacing: AppSpacing.xs,
-                children: [
-                  // 一档组：点亮即切到跟随系统；已是该档时再点为 null（忽略，
-                  // 自动档之间没有「都不选」的语义）。
-                  M3EToggleButtonGroup(
+        // 第二排：跟随CarWith（仅手机端）——与主题模式正交的独立开关，
+        // 和「跟随系统」可以同时亮。芯片宽度必须由 M3EToggleButtonGroup
+        // 量自然宽度；桌面端 / TV 不渲染这一组（见 _carWithUiSupported），
+        // 分支内才取单例：桌面路径连单例都不碰，既有桌面端设置页测试不受影响。
+        // 值绑 CarWithService 单例（持久化在服务内部完成，UI 不碰 prefs），
+        // 用 ListenableBuilder 订阅同一实例：翻转（含心跳/回前台）即时生效，
+        // 不留本地 setState 副本，避免双份真值。
+        if (_carWithUiSupported)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+              AppSpacing.lg,
+              AppSpacing.xs,
+              AppSpacing.lg,
+              0,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // search-item: 跟随CarWith | 主题模式 车机 亮暗 深浅 切换 跟随 小米 carwith 虚拟屏
+                ListenableBuilder(
+                  listenable: CarWithService.instance,
+                  builder: (context, _) => M3EToggleButtonGroup(
                     actions: const [
                       M3EToggleButtonGroupAction(
-                        label: Text('跟随系统'),
-                        icon: Icon(Icons.brightness_auto),
+                        label: Text('跟随CarWith'),
+                        icon: Icon(Icons.wifi_tethering),
                       ),
                     ],
-                    selectedIndex: currentMode == ThemeMode.system ? 0 : null,
+                    selectedIndex: CarWithService.instance.followDarkEnabled
+                        ? 0
+                        : null,
                     onSelectedIndexChanged: (index) {
-                      if (index == null) return;
-                      themeProvider.setThemeMode(ThemeMode.system);
+                      AppHaptics.lightImpact(HapticCategory.control);
+                      // index == null 即取消勾选（该芯片只有 0 一档）
+                      // ignore: discarded_futures
+                      CarWithService.instance.setFollowDarkEnabled(index != null);
                     },
                   ),
-                  // 桌面端 / TV 都不渲染这一组（见 _carWithUiSupported），
-                  // 第二排自然只剩「跟随系统」。分支内才取单例：桌面路径连单例
-                  // 都不碰，既有桌面端设置页测试因此完全不受影响。
-                  // 值绑 CarWithService 单例（持久化在服务内部完成，UI 不碰 prefs），
-                  // 用 ListenableBuilder 订阅同一实例：翻转（含心跳/回前台）即时生效，
-                  // 不留本地 setState 副本，避免双份真值。
-                  if (_carWithUiSupported)
-                    // search-item: 跟随CarWith | 主题模式 车机 亮暗 深浅 切换 跟随 小米 carwith 虚拟屏
-                    ListenableBuilder(
-                      listenable: CarWithService.instance,
-                      builder: (context, _) => M3EToggleButtonGroup(
-                        actions: const [
-                          M3EToggleButtonGroupAction(
-                            label: Text('跟随CarWith'),
-                            icon: Icon(Icons.wifi_tethering),
-                          ),
-                        ],
-                        selectedIndex:
-                            CarWithService.instance.followDarkEnabled
-                            ? 0
-                            : null,
-                        onSelectedIndexChanged: (index) {
-                          AppHaptics.lightImpact(HapticCategory.control);
-                          // index == null 即取消勾选（该芯片只有 0 一档）
-                          // ignore: discarded_futures
-                          CarWithService.instance.setFollowDarkEnabled(
-                            index != null,
-                          );
-                        },
-                      ),
-                    ),
-                ],
-              ),
-              // 说明文字：两排各自独立，所以「跟随系统」与「跟随CarWith」能同时亮。
-              // 措辞刻意带「车机」，方便设置搜索命中（旧实现那套天文位置文案已删净，
-              // 不再复用）。
-              Padding(
-                padding: const EdgeInsets.only(
-                  top: AppSpacing.xs,
-                  bottom: AppSpacing.xs,
                 ),
-                child: Text(
-                  _carWithUiSupported
-                      ? '跟随CarWith：连接小米 CarWith 时跟随车机深浅色'
-                      : '跟随系统：随系统深浅色自动切换',
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: colorScheme.onSurfaceVariant,
+                // 说明文字：与主题模式正交，所以「跟随系统」与「跟随CarWith」能同时亮。
+                // 措辞刻意带「车机」，方便设置搜索命中（旧实现那套天文位置文案已删净，
+                // 不再复用）。
+                Padding(
+                  padding: const EdgeInsets.only(
+                    top: AppSpacing.xs,
+                    bottom: AppSpacing.xs,
+                  ),
+                  child: Text(
+                    '跟随CarWith：连接小米 CarWith 时跟随车机深浅色',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: colorScheme.onSurfaceVariant,
+                    ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
-        ),
         // OLED 纯黑深色：**任何时候可勾**（上游在浅色档会把这行禁掉，这里去掉了
         // 那个判据）。与主题档解耦的理由：纯黑只在 darkTheme 里生效，light 档
         // 勾着什么都不会变，用户因此可以先勾上、切到深色时自动应用，
@@ -3317,7 +3298,7 @@ class _SettingsPageState extends State<SettingsPage>
             valueListenable: kLiquidGlassEnabled,
             builder: (context, enabled, _) => AppSwitchTile(
               title: const Text('液态玻璃 UI'),
-              subtitle: const Text('悬浮玻璃底栏 + 悬浮播放器 + 玻璃按钮；开启后 Windows 便携版启动会变慢'),
+              subtitle: const Text('悬浮玻璃底栏 + 悬浮播放器 + 玻璃按钮'),
               value: enabled,
               onChanged: (value) async {
                 AppHaptics.lightImpact(HapticCategory.control);
@@ -7686,7 +7667,7 @@ class _SettingsPageState extends State<SettingsPage>
             AppSpacing.sm,
           ),
         ),
-        _buildGroupLabel('本地服务', colorScheme),
+        _buildGroupLabel('本地服务', colorScheme, first: true),
         // 原「在线音乐」页内容：本地 Rust 服务器状态与重启入口
         // search: 接口 本地服务器 api 在线音乐
         ListTile(
@@ -7755,7 +7736,7 @@ class _SettingsPageState extends State<SettingsPage>
         ),
         // search: 缓存 清除 全部
         ListTile(
-          title: const Text('清除全部缓存'),
+          title: const Text('清除缓存'),
           leading: Icon(Icons.delete_outline, color: colorScheme.error),
           onTap: () => _showClearCacheDialog(),
         ),

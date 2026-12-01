@@ -2338,9 +2338,7 @@ class _MainLayoutState extends State<_MainLayout>
     if (kGlassStyleOverrides.value != overrides) {
       kGlassStyleOverrides.value = overrides;
     }
-    if (kLiquidGlassEnabled.value != enabled) {
-      kLiquidGlassEnabled.value = enabled;
-    }
+    if (kLiquidGlassEnabled.value != enabled) setLiquidGlassEnabled(enabled);
   }
 
   /// 冷启动串行载入：玻璃开关 → 悬浮播放器总开关 → 一级页面悬浮底栏。

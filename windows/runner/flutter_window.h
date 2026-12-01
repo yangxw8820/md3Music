@@ -95,6 +95,8 @@ class FlutterWindow : public Win32Window {
   // fluttertoast 在 Windows 无实现，这里使用非模态原生短暂提示。
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> message_channel_;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> tray_channel_;
+  // 向 Dart 通知原生 runner 已提交首帧，供启动期 GlassLayer 延后挂宿主。
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> startup_channel_;
   // 音乐频谱：与 Android 同一通道名/同一 onFft 协议，Dart 侧无需分叉。
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       spectrum_channel_;

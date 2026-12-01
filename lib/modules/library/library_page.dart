@@ -1,5 +1,4 @@
 import 'package:dpad/dpad.dart';
-import 'dart:math' as math;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:m3e_core/m3e_core.dart';
@@ -9,6 +8,7 @@ import 'package:provider/provider.dart';
 import '../../core/build_flags.dart';
 import '../../core/glass/glass_mode.dart';
 import '../../core/glass/glass_style.dart';
+import '../../core/platform_capabilities.dart';
 import '../../core/services/folder_picker_service.dart';
 import '../../core/theme/app_dimens.dart';
 import '../../core/layout/bottom_chrome_scope.dart';
@@ -50,6 +50,9 @@ class _LibraryPageState extends State<LibraryPage>
   final TextEditingController _searchController = TextEditingController();
   late FocusNode _searchFocusNode;
   bool _searchInputEnabled = false;
+
+  /// 内容下滑时搜索框 / 分类区收起为顶栏的搜索图标；回到顶部时恢复。
+  bool _headerCollapsed = false;
 
   /// 曲目页的随机播放 / 定位 / 排序状态：顶栏与列表共享同一份真值。
   final SongsToolbarController _songsToolbar = SongsToolbarController();
@@ -204,13 +207,13 @@ class _LibraryPageState extends State<LibraryPage>
 
     final bool headerVisible = hasMusic || isScanning;
     final bool glass = glassAppBarFloats();
-    // 玻璃态顶栏总高 = 状态栏 + 工具栏 + bottom 分类区。`extendBodyBehindAppBar`
-    // 把 body 顶到**整个** AppBar 之下，补偿必须把 bottom 也算进去，否则
-    // 分类区（搜索框 + 页签）会压在列表上——这正是上一版看起来"透得很脏"的原因。
-    final double appBarTotalHeight =
-        MediaQuery.viewPaddingOf(context).top +
-        kToolbarHeight +
-        (headerVisible ? _headerHeight(compactHeader, isLandscape) : 0);
+    // 玻璃态列表顶部内衬 = 状态栏 + 工具栏（AppBar 的 bottom 已移除，分类区
+    // 改为 body 内可折叠 header）。`extendBodyBehindAppBar` 把 body 顶到
+    // 整个 AppBar 之下，补偿只需覆盖状态栏 + 工具栏；分类区高度不再计入 here，
+    // 否则折叠后会留下一段空白、展开时又把内容压在可折叠 header 之下。
+    final double appBarTotalHeight = glass
+        ? MediaQuery.viewPaddingOf(context).top + kToolbarHeight
+        : 0;
 
     return Scaffold(
       extendBodyBehindAppBar: glass,
@@ -231,9 +234,18 @@ class _LibraryPageState extends State<LibraryPage>
         titleSpacing: sideGutter + AppSpacing.lg,
         title: _buildPageTitle(textTheme),
         actions: [
+          // 折叠态的搜索入口：搜索图标与随机/定位/排序/Folders 按钮排在同一行。
+          // 非 TV 点击展开搜索框并请求焦点；TV 下复用分类行首的图标，避免重复。
+          if (_headerCollapsed &&
+              headerVisible &&
+              (!kTvBuild || _searchInputEnabled))
+            _buildCollapsedSearchIcon(colorScheme),
           // 曲目页的随机播放 / 定位 / 排序上提到顶栏同一行（仅「曲目」页显示，
           // 其余页签没有这些操作）。玻璃开时三枚按钮是正圆玻璃。
-          if (!isLandscape && hasMusic && _tabController.index == 0)
+          // 桌面端窗口恒为横屏方向，但宽度充足，不随手机横屏一起隐藏。
+          if ((!isLandscape || isDesktopPlatform) &&
+              hasMusic &&
+              _tabController.index == 0)
             SongsToolbarActions(controller: _songsToolbar),
           // 文件夹页的多选 / 全选 / 移除同理上提到顶栏：留在列表上方会被
           // 玻璃浮顶栏盖住且点不动（见 [FoldersToolbarActions] 的说明）。
@@ -244,7 +256,7 @@ class _LibraryPageState extends State<LibraryPage>
           // 收藏页的随机/定位/排序同理上提到顶栏（列表上方那一行会被同一个
           // 透明浮顶栏吞掉）。空态（没有收藏 / 搜索无匹配）由 SongsPage
           // 回填 hasSongs，不挂这组按钮。
-          if (!isLandscape &&
+          if ((!isLandscape || isDesktopPlatform) &&
               hasMusic &&
               _tabController.index == 4 &&
               _favoritesToolbar.hasSongs)
@@ -255,68 +267,111 @@ class _LibraryPageState extends State<LibraryPage>
               child: _buildScanToolbarAction(colorScheme),
             ),
         ],
-        bottom: hasMusic || isScanning
-            ? PreferredSize(
-                preferredSize: Size.fromHeight(
-                  _headerHeight(compactHeader, isLandscape),
-                ),
-                child: ContentWidth(
-                  child: Padding(
-                    padding: EdgeInsets.fromLTRB(
-                      AppSpacing.lg,
-                      compactHeader ? AppSpacing.sm : AppSpacing.md,
-                      AppSpacing.lg,
-                      compactHeader ? AppSpacing.sm : 0,
-                    ),
-                    child: compactHeader
-                        ? Row(
-                            children: [
-                              Expanded(
-                                flex: 2,
-                                child: _buildSearchField(
-                                  libraryProvider,
-                                  colorScheme,
-                                ),
-                              ),
-                              const Gap(AppSpacing.lg),
-                              Expanded(
-                                flex: 3,
-                                child: _buildCategoryRow(textTheme,
-                                    colorScheme, showScan: isLandscape),
-                              ),
-                            ],
-                          )
-                        : Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              // tv: 收起态搜索图标已在分类行首，这里不再占行，
-                              // header 高度同步由 116 收到 64。
-                              if (!_tvSearchCollapsed) ...[
-                                _buildSearchField(
-                                    libraryProvider, colorScheme),
-                                const Gap(AppSpacing.sm),
-                              ],
-                              _buildCategoryRow(
-                                textTheme,
-                                colorScheme,
-                                showScan: isLandscape,
-                                centered: !isLandscape,
-                              ),
-                            ],
-                          ),
-                  ),
-                ),
-              )
-            : null,
       ),
-      body: ContentWidth(
+      body: _buildBody(
+        context,
+        libraryProvider,
+        colorScheme,
+        textTheme,
+        isScanning: isScanning,
+        hasMusic: hasMusic,
+        isLandscape: isLandscape,
+        compactHeader: compactHeader,
+        glass: glass,
+        appBarTotalHeight: appBarTotalHeight,
+      ),
+      floatingActionButton: isLandscape
+          ? null
+          : Padding(
+              padding: EdgeInsets.only(right: sideGutter),
+              child: _buildScanFAB(context, colorScheme),
+            ),
+    );
+  }
+
+  /// 原 AppBar.bottom 的内容（搜索框 + 分类行）下沉为 body 内可折叠 header。
+  /// 玻璃态 body 延伸在顶栏下，首个子节点垫一段状态栏 + 工具栏高度，
+  /// 避免内容顶进顶栏；非玻璃态为 0。
+  Widget _buildBody(
+    BuildContext context,
+    LibraryProvider libraryProvider,
+    ColorScheme colorScheme,
+    TextTheme textTheme, {
+    required bool isScanning,
+    required bool hasMusic,
+    required bool isLandscape,
+    required bool compactHeader,
+    required bool glass,
+    required double appBarTotalHeight,
+  }) {
+    return NotificationListener<ScrollNotification>(
+      onNotification: _onHeaderScrollNotification,
+      child: ContentWidth(
         key: const ValueKey('library_content'),
         child: Column(
           children: [
-            // 注意：这里**不能**放固定高度占位来避让顶栏 —— 那会把内容挡在
-            // 页签下方、永远滚不到栏后面，玻璃页签背后就只剩一片底色
-            // （真机反馈「页签底下透不过内容」）。顶部内衬下沉到各 tab 的
-            // 滚动视图内部（见下方 topInset 参数），内容即可滚到栏下。
+            // 玻璃态 body 延伸在 AppBar 之下，这里垫出状态栏 + 工具栏高度，
+            // 让可折叠 header（搜索框 + 分类行）从工具栏下方开始。
+            SizedBox(
+              height: glass ? appBarTotalHeight : 0,
+              width: double.infinity,
+            ),
+            // 可折叠 header：展开态 = 原 AppBar.bottom 内容（含外层 ContentWidth /
+            // Padding），折叠态 = 高度归 0 的占位；用 AnimatedSize 做可中断过渡。
+            AnimatedSize(
+              duration: const Duration(milliseconds: 200),
+              curve: Curves.easeInOut,
+              clipBehavior: Clip.hardEdge,
+              alignment: Alignment.topCenter,
+              child: _headerCollapsed
+                  ? const SizedBox(width: double.infinity)
+                  : ContentWidth(
+                      child: Padding(
+                        padding: EdgeInsets.fromLTRB(
+                          AppSpacing.lg,
+                          compactHeader ? AppSpacing.sm : AppSpacing.md,
+                          AppSpacing.lg,
+                          compactHeader ? AppSpacing.sm : 0,
+                        ),
+                        child: compactHeader
+                            ? Row(
+                                children: [
+                                  Expanded(
+                                    flex: 2,
+                                    child: _buildSearchField(
+                                      libraryProvider,
+                                      colorScheme,
+                                    ),
+                                  ),
+                                  const Gap(AppSpacing.lg),
+                                  Expanded(
+                                    flex: 3,
+                                    child: _buildCategoryRow(textTheme,
+                                        colorScheme, showScan: isLandscape),
+                                  ),
+                                ],
+                              )
+                            : Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  // tv: 收起态搜索图标已在分类行首，这里不再占行，
+                                  // header 高度同步由 116 收到 64。
+                                  if (!_tvSearchCollapsed) ...[
+                                    _buildSearchField(
+                                        libraryProvider, colorScheme),
+                                    const Gap(AppSpacing.sm),
+                                  ],
+                                  _buildCategoryRow(
+                                    textTheme,
+                                    colorScheme,
+                                    showScan: isLandscape,
+                                    centered: !isLandscape,
+                                  ),
+                                ],
+                              ),
+                      ),
+                    ),
+            ),
             if (isScanning && hasMusic) ...[
               const M3ELinearWavyProgressIndicator(),
               Padding(
@@ -386,17 +441,22 @@ class _LibraryPageState extends State<LibraryPage>
                     toolbar: _songsToolbar,
                     // 顶栏已承载随机/定位/排序，列表不再重复一行。
                     showHeaderActions: false,
-                    // 玻璃态把顶栏总高垫进列表内部：内容滚到栏下即可被
-                    // 页签玻璃采样，首屏又不会压在搜索框/页签上。
-                    topInset: glass ? appBarTotalHeight : 0,
+                    // 分类区已在 body 内可折叠 header，列表从 header 下方
+                    // 开始，不再垫顶栏高度（玻璃态曾按状态栏+工具栏垫，
+                    // 安卓状态栏高出一截，表现为页签与首曲间距过大）。
+                    topInset: 0,
                   ),
                   AlbumsPage(
                     albums: libraryProvider.albums,
-                    topInset: glass ? appBarTotalHeight : 0,
+                    // 分类区已在 body 内可折叠 header，列表从 header 下方
+                    // 开始，不再垫顶栏高度（安卓状态栏高，垫了会间距过大）。
+                    topInset: 0,
                   ),
                   ArtistsPage(
                     artists: libraryProvider.artists,
-                    topInset: glass ? appBarTotalHeight : 0,
+                    // 分类区已在 body 内可折叠 header，列表从 header 下方
+                    // 开始，不再垫顶栏高度（安卓状态栏高，垫了会间距过大）。
+                    topInset: 0,
                   ),
                   FoldersPage(
                     folders: libraryProvider.folders,
@@ -404,23 +464,21 @@ class _LibraryPageState extends State<LibraryPage>
                     // 顶栏已承载计数 / 多选 / 全选 / 移除，列表不再重复一行
                     // （留在列表上方会被玻璃浮顶栏吞掉点击）。
                     showHeaderActions: false,
-                    topInset: glass ? appBarTotalHeight : 0,
+                    // 分类区已在 body 内可折叠 header，列表从 header 下方
+                    // 开始，不再垫顶栏高度（安卓状态栏高，垫了会间距过大）。
+                    topInset: 0,
                   ),
                   _LocalFavoritesTab(
                     toolbar: _favoritesToolbar,
-                    topInset: glass ? appBarTotalHeight : 0,
+                    // 分类区已在 body 内可折叠 header，列表从 header 下方
+                    // 开始，不再垫顶栏高度（安卓状态栏高，垫了会间距过大）。
+                    topInset: 0,
                   ),
                 ],
               )),
           ],
         ),
       ),
-      floatingActionButton: isLandscape
-          ? null
-          : Padding(
-              padding: EdgeInsets.only(right: sideGutter),
-              child: _buildScanFAB(context, colorScheme),
-            ),
     );
   }
 
@@ -449,6 +507,8 @@ class _LibraryPageState extends State<LibraryPage>
 
   /// tv: 展开搜索输入框并移入焦点（触发输入法）。已展开时只把焦点要回来。
   void _expandTvSearch() {
+    // 折叠态下搜索框不在树上，点顶栏图标必须先让 header 展开。
+    if (_headerCollapsed) setState(() => _headerCollapsed = false);
     if (_searchInputEnabled) {
       _searchFocusNode.requestFocus();
       return;
@@ -478,11 +538,28 @@ class _LibraryPageState extends State<LibraryPage>
       _expandTvSearch();
       return;
     }
+    // 折叠态点顶栏搜索图标：先让 header 展开，搜索框才会重新出现在树上。
+    if (_headerCollapsed) setState(() => _headerCollapsed = false);
     if (_searchInputEnabled) return;
     setState(() => _searchInputEnabled = true);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && _searchInputEnabled) _searchFocusNode.requestFocus();
     });
+  }
+
+  /// 滚动折叠/展开的滞回判定：只认纵向滚动（过滤 TabBarView 横滑），
+  /// 且仅在目标值变化时 setState —— 禁止每帧重建。返回 false 让通知继续冒泡。
+  bool _onHeaderScrollNotification(ScrollNotification notification) {
+    if (notification.metrics.axis != Axis.vertical) return false;
+    final double pixels = notification.metrics.pixels;
+    if (!_headerCollapsed && pixels > 120) {
+      // 折叠前先撤掉输入焦点，避免输入法悬空、失焦回调与折叠态打架。
+      _dismissSearchFocus();
+      setState(() => _headerCollapsed = true);
+    } else if (_headerCollapsed && pixels < 20) {
+      setState(() => _headerCollapsed = false);
+    }
+    return false;
   }
 
   /// tv: 搜索框焦点逃逸——见 initState 里 onKeyEvent 的注释。
@@ -552,6 +629,19 @@ class _LibraryPageState extends State<LibraryPage>
           onPressed: _expandTvSearch,
         ),
       ),
+    );
+  }
+
+  /// 折叠态顶栏搜索图标：与随机/定位/排序/Folders 同排。点击统一走
+  /// [_activateSearchFocus] —— 它会展开 header、重建搜索框并请求焦点；
+  /// TV 分支交给 [_expandTvSearch]（同样先展开 header）。
+  Widget _buildCollapsedSearchIcon(ColorScheme cs) {
+    return IconButton(
+      visualDensity: const VisualDensity(horizontal: -3, vertical: -2),
+      constraints: const BoxConstraints.tightFor(width: 48, height: 48),
+      icon: Icon(Icons.search, size: 22, color: cs.onSurface),
+      tooltip: '搜索本地音乐',
+      onPressed: _activateSearchFocus,
     );
   }
 
@@ -631,21 +721,6 @@ class _LibraryPageState extends State<LibraryPage>
       ],
     ],
   );
-
-  /// 顶栏分类区高度：玻璃态由 Dock 自身高度决定，不能沿用 Material TabBar
-  /// 的 116 / 64 硬编码（Dock 更高，硬编码会把分类行裁掉）。
-  double _headerHeight(bool compactHeader, bool isLandscape) {
-    if (!(kLiquidGlassSupported && kLiquidGlassEnabled.value)) {
-      return compactHeader ? 64 : (_tvSearchCollapsed ? 64 : 116);
-    }
-    final double dock = prism.NavigationDock.heightOf(context) + 8;
-    if (compactHeader) {
-      // 横屏：搜索框与分类行同一行，高度取两者较高者 + 上下 8dp 内边距。
-      return math.max(48.0, dock) + AppSpacing.sm * 2;
-    }
-    // 竖屏：搜索框 48 + 间距 8 + 分类行 Dock，顶部 12dp 内边距。
-    return AppSpacing.md + 48 + AppSpacing.sm + dock;
-  }
 
   Widget _buildCategoryTabs(TextTheme textTheme, {bool centered = false}) =>
       GlassTabBar(

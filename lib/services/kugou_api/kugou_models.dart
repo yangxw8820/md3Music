@@ -1664,6 +1664,7 @@ class KugouAlbumDetail {
   final String? description;
   final int songCount;
   final String? publishDate;
+  final String? language;
   final String? globalCollectionId;
   final String? artistId;
 
@@ -1675,6 +1676,7 @@ class KugouAlbumDetail {
     this.description,
     this.songCount = 0,
     this.publishDate,
+    this.language,
     this.globalCollectionId,
     this.artistId,
   });
@@ -1719,6 +1721,9 @@ class KugouAlbumDetail {
       publishDate: _strNull(
         json['publishtime'] ?? json['publish_date'] ?? json['PublishDate'],
       ),
+      // language 由上游 /kmr/v2/albums 的 fields 显式请求（album.rs:70），
+      // 早先模型没接，字段到了 Dart 侧就被丢弃。
+      language: _strNull(json['language']),
       globalCollectionId: _strNull(json['global_collection_id'] ?? json['gid']),
       artistId: _strNull(
         (() {

@@ -99,6 +99,22 @@ void main() {
     final head = Uint8List.fromList('OGGS'.codeUnits + List<int>.filled(64, 0));
     expect(AudioFormatUtils.parseWavBitsForTest(head), isNull);
   });
+
+  // 音质徽章按文件扩展名如实展示：.m4a 是容器名，不再猜成内部编码 AAC。
+  test('m4a 扩展名 → M4A（不再是 AAC）', () {
+    expect(
+      AudioFormatUtils.codecLabelFromPath(null, r'D:\music\莲.m4a'),
+      'M4A',
+    );
+  });
+
+  test('aac 裸流仍为 AAC', () {
+    expect(AudioFormatUtils.codecLabelFromPath(null, '/music/a.aac'), 'AAC');
+  });
+
+  test('alac 扩展名仍为 ALAC', () {
+    expect(AudioFormatUtils.codecLabelFromPath(null, '/music/a.alac'), 'ALAC');
+  });
 }
 
 Uint8List _u16(int v) => Uint8List.fromList([v & 0xFF, (v >> 8) & 0xFF]);

@@ -1221,6 +1221,12 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     final song = _currentSong;
     if (song == null) return unknownQualityLabel;
     if (!song.isOnline) {
+      // 本地 m4a 按容器名如实展示：不因码率推断出的 320/128 档位
+      // 显示「高音质/标准音质」。其余格式保持原判定不变。
+      if (AudioFormatUtils.codecLabelFromPath(song.url, song.localPath) ==
+          'M4A') {
+        return 'M4A 音质';
+      }
       final quality = song.quality;
       switch (quality) {
         case '128':

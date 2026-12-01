@@ -248,7 +248,7 @@ const List<({String label, String category, String subpage, String aliases})>
   (label: '本地数据接口', category: '缓存与数据', subpage: '', aliases: '接口 本地服务器 api 在线音乐'),
   (label: '清除图片缓存', category: '缓存与数据', subpage: '', aliases: '图片 缓存 清除 封面'),
   (label: '清除歌曲缓存', category: '缓存与数据', subpage: '', aliases: '歌曲 缓存 清除 边听边存'),
-  (label: '清除全部缓存', category: '缓存与数据', subpage: '', aliases: '缓存 清除 全部'),
+  (label: '清除缓存', category: '缓存与数据', subpage: '', aliases: '缓存 清除'),
   (label: '数据迁移（修复数据混乱）', category: '缓存与数据', subpage: '', aliases: '迁移 数据 修复'),
   (label: '应用版本', category: '关于', subpage: '', aliases: '版本 检查更新'),
   (label: '新版本提醒', category: '关于', subpage: '', aliases: '更新 新版本 升级 upgrade 提醒'),

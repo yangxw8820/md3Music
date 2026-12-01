@@ -1,6 +1,5 @@
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -13,7 +12,7 @@ import '../../core/theme/app_dimens.dart';
 import '../../core/utils/app_toast.dart';
 import '../../widgets/glass/glass_controls.dart';
 
-enum DiscoverSection { personalFm, daily, homeDiscover, newSongs, newAlbums }
+enum DiscoverSection { personalFm, daily, newSongs, newAlbums, homeDiscover }
 
 double discoverSectionManagerSheetHeight(double viewportHeight) =>
     (viewportHeight * 0.85).clamp(0.0, 440.0).toDouble();
@@ -40,29 +39,12 @@ extension DiscoverSectionInfo on DiscoverSection {
 class DiscoverSectionConfig {
   const DiscoverSectionConfig({
     this.order = DiscoverSection.values,
-    this.hidden = defaultMobileHidden,
+    this.hidden = const {},
   });
 
-  /// 移动端默认隐藏的区块（Windows 桌面默认全显示，见 [platformDefaults]）。
-  static const Set<DiscoverSection> defaultMobileHidden = {
-    DiscoverSection.newSongs,
-    DiscoverSection.newAlbums,
-  };
-
-  /// 按平台取默认配置：Windows 桌面（含便携版）五个区块默认全部显示；
-  /// Android / TV 维持原默认（新歌速递、新碟上架隐藏）。
-  /// 仅影响未持久化过配置的新档案与「重置」；已保存过配置的用户不受影响。
-  ///
-  /// 用 `defaultTargetPlatform` 而非 `Platform.isWindows`：后者在 Windows
-  /// 宿主跑 `flutter test` 时也为 true，会把宿主平台泄漏进测试（与
-  /// `windows_fullscreen.dart` 同一口径）。
-  static DiscoverSectionConfig platformDefaults() {
-    final bool windowsDesktop =
-        !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
-    return DiscoverSectionConfig(
-      hidden: windowsDesktop ? const {} : defaultMobileHidden,
-    );
-  }
+  /// 全平台默认五个区块全部显示（新档案与「重置」），已保存过配置的用户不受影响。
+  static DiscoverSectionConfig platformDefaults() =>
+      const DiscoverSectionConfig();
 
   // settings_ 前缀确保「还原所有设置」会清除布局，但不涉及账号数据。
   static const preferenceKey = 'settings_discover_sections';
