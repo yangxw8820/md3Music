@@ -34963,65 +34963,116 @@ fix(audio): 本地 m4a 音质徽章按容器名显示 M4A，不再误报 AAC
 from :3240
 commit refs/heads/rust-local-force
 mark :3242
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796057671 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796057671 +0800
+data 453
+fix(apple_lyrics): 背景增透模式下辉光提亮字本体
+
+背景增透的条带取色落在中间调，与强调字本体同色的辉光透不过半透明字，观感为辉光提不亮本体。只在 backgroundBloom + gradientFill 时把辉光层 ramp 与降级 tint 朝白提升 0.75，正文/未强调区与 extra 加算层口径保持原过曝取色。补充纯函数与 ramp 亮度对比测试，并锁定 wordGradient/lineUniform 零回归。
+from :3241
+commit refs/heads/rust-local-force
+mark :3243
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796059713 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796059713 +0800
+data 64
+feat(lyrics): add inline-scroll geometry and smoothstep helpers
+from :3242
+commit refs/heads/rust-local-force
+mark :3244
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796059918 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796059918 +0800
+data 59
+feat(lyrics): add smoothstep inline scroll to WordRenderer
+from :3243
+commit refs/heads/rust-local-force
+mark :3245
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796060362 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796060362 +0800
+data 63
+feat(lyrics): wire inline scroll viewport into AppleLyricsView
+from :3244
+commit refs/heads/rust-local-force
+mark :3246
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796102000 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796102000 +0800
+data 69
+feat(lyrics): clamp tall-line scroll target to keep line top visible
+from :3245
+commit refs/heads/rust-local-force
+mark :3247
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796102101 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796102101 +0800
+data 57
+fix(lyrics): clamp tall-line scroll target in controller
+from :3246
+commit refs/heads/rust-local-force
+mark :3248
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796102239 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796102239 +0800
+data 71
+fix(lyrics): anchor inline scroll to actual line center for tall lines
+from :3247
+commit refs/heads/rust-local-force
+mark :3249
 author github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1796046662 +0000
 committer github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1796046662 +0000
 data 32
 chore: update GitHub star trend
 from :3241
 commit refs/heads/rust-local-force
-mark :3243
+mark :3250
 author vcexml <3356141621@qq.com> 1796086246 +0800
 committer vcexml <3356141621@qq.com> 1796086246 +0800
 data 88
 fix(audio): 本地 m4a 音质徽章直接显示 M4A，不再按码率推断为高音质
-from :3242
+from :3249
 commit refs/heads/rust-local-force
-mark :3244
+mark :3251
 author vcexml <3356141621@qq.com> 1796090706 +0800
 committer vcexml <3356141621@qq.com> 1796090706 +0800
 data 614
 feat(favorites): 收藏页页签随页面滚动收起——上滑完全滚走、回顶恢复
 
 页签从 AppBar.bottom 移入 body 顶部：NotificationListener 只认纵向滚动（放过 TabBarView 横滑），pixels>120 收起、<20 展开（滞回防抖，仅目标态变化时 setState）；AnimatedSize 200ms easeInOut 折叠过渡，收起时高度归 0、列表自动长高。页签与 TabBarView 同走 ContentWidth 左右基线对齐；_listTopInset 恒 0（页签不再覆盖列表）；_onTabChanged 补 setState 保证选中态重建。玻璃透出、GlassTopMask、extendBodyBehindAppBar 均保留。
-from :3243
+from :3250
 commit refs/heads/rust-local-force
-mark :3245
+mark :3252
 author vcexml <3356141621@qq.com> 1796090706 +0800
 committer vcexml <3356141621@qq.com> 1796090706 +0800
 data 706
 feat(library): 本地音乐页搜索栏上滑收纳为图标+筛选排序一行
 
 搜索框+分类行（原 AppBar.bottom）下沉为 body 内 AnimatedSize 可折叠 header（200ms easeInOut Clip.hardEdge）；滚动同阈值 120/20 滞回，折叠前先撤输入焦点防输入法悬空。折叠态搜索图标追加进顶栏 actions，与随机/定位/排序/Folders 同排，点击先展开 header 再 requestFocus（TV 走 _expandTvSearch 同理，TV 下避免与分类行首图标重复）。appBarTotalHeight 简化为状态栏+工具栏（分类区高度不再计入，避免折叠留白/展开压内容），删除无引用的 _headerHeight 与 dart:math import。玻璃透出与 TV 门控保留。
-from :3244
+from :3251
 commit refs/heads/rust-local-force
-mark :3246
+mark :3253
 author vcexml <3356141621@qq.com> 1796092261 +0800
 committer vcexml <3356141621@qq.com> 1796092261 +0800
 data 397
 fix(library): 各分类列表不再垫顶栏高度，修复安卓页签与首曲间距过大
 
 分类区已移入 body 内可折叠 header，列表从 header 下方开始；此前玻璃态按状态栏+工具栏给各列表页垫 topInset，安卓状态栏比普通内衬高出一截，表现为页签与首曲之间空隙过大（Windows 无状态栏故正常）。5 处 topInset 统一改为 0。
-from :3245
+from :3252
 commit refs/heads/rust-local-force
-mark :3247
+mark :3254
 author vcexml <3356141621@qq.com> 1796092298 +0800
 committer vcexml <3356141621@qq.com> 1796092298 +0800
 data 377
 fix(library): 桌面端顶栏随机/定位/排序按钮不随横屏方向隐藏
 
 SongsToolbarActions 的显隐条件含 !isLandscape，Windows 窗口方向恒为横屏导致便携版本地音乐顶栏没有随机/定位/排序三个按钮（手机正常）。曲目页与本地收藏页两处条件改为 (!isLandscape || isDesktopPlatform)，桌面平台不受方向限制。
-from :3246
+from :3253
 commit refs/heads/rust-local-force
-mark :3248
+mark :3255
 author vcexml <3356141621@qq.com> 1796094504 +0800
 committer vcexml <3356141621@qq.com> 1796094504 +0800
 data 179
 chore(update): 关于页官网地址改为 md3music.ccwu.cc
 
 updateOfficialWebsiteUrl 是全版本「关于」页官网入口的唯一来源，改为 https://md3music.ccwu.cc/。
-from :3247
+from :3254
 commit refs/heads/rust-local-force
-mark :3249
+mark :3256
 author vcexml <3356141621@qq.com> 1796095699 +0800
 committer vcexml <3356141621@qq.com> 1796095699 +0800
 data 401
@@ -35032,9 +35083,9 @@ data 401
 - 简化 platformDefaults 为常量配置，不再依赖平台判断
 - 宽屏左右配对改为（每日，新歌）与（新碟，刷歌）
 - 同步更新测试断言与拖拽重排参数
-from :3248
+from :3255
 commit refs/heads/rust-local-force
-mark :3250
+mark :3257
 author WhiteMoon319 <3287047638@qq.com> 1796086735 +0800
 committer vcexml <3356141621@qq.com> 1796100728 +0800
 data 2588
@@ -35076,4 +35127,385 @@ SuperLyricHelper.sendLyric(SuperLyricData) 逐行推送路径在 4.0 下已不�
   装有 SuperLyric 的设备上确认
 
 Co-authored-by: vcexml <3356141621@qq.com>
-from :3249
+from :3256
+commit refs/heads/rust-local-force
+mark :3258
+author vcexml <3356141621@qq.com> 1796103915 +0800
+committer vcexml <3356141621@qq.com> 1796103915 +0800
+data 520
+feat(ui): 液态玻璃选中态与点击高亮透明化
+
+- fork prism_ui 0.1.0 到 third_party/prism_ui（GPL-3.0，与项目 AGPL-3.0 兼容）
+- _Lens 玻璃态 platter 改透明，移除选中态灰色/紫色胶囊，仅保留图标文字与抬升折射体现焦点
+- 关闭 _HoverHighlight 悬停灰底与 _Destination 焦点灰圈/描边
+- 上游 0.1.0/0.1.2 无 lens 颜色配置字段，无法用 ColorScheme 定点实现
+- 仅影响液态玻璃开启时的 prism 导航组件，非玻璃态与全局配色不变
+from :3257
+commit refs/heads/rust-local-force
+mark :3259
+author vcexml <3356141621@qq.com> 1796104826 +0800
+committer vcexml <3356141621@qq.com> 1796104826 +0800
+data 771
+fix(player): 修复 Windows 冷启动液态玻璃下悬浮播放器未强制开启
+
+Windows 首帧提交前 setLiquidGlassEnabled(true) 只写待生效值
+_pendingWindowsGlassEnabled，不写 notifier；而冷启动装载悬浮播放器开关
+(_loadSecondaryPlayerEnabled / _loadSecondaryPlayerOnPrimary) 读的是
+kLiquidGlassEnabled.value，此时仍为 false，导致「玻璃强制开悬浮播放器」
+失效，一级页面不渲染悬浮胶囊。
+
+新增 kLiquidGlassEnabledOrPending getter（notifier 值 ∨ 待生效值），
+两处冷启动判断改读该 getter，并补充玻璃启动测试的回归断言。
+非 Windows 无首帧暂存，getter 恒等于 notifier 值，行为不变。
+
+验证：dart-analyze error=0；glass_layer_startup_test 3/3 通过。
+from :3258
+commit refs/heads/rust-local-force
+mark :3260
+author vcexml <3356141621@qq.com> 1796107974 +0800
+committer vcexml <3356141621@qq.com> 1796107974 +0800
+data 451
+feat(player): 悬浮胶囊补齐桌面歌词按钮并去掉重复开关
+
+- 悬浮 mini 播放器胶囊行加入 PlayerBarLyricButton（全平台，不设门控），点击走 toggleDesktopLyricFromBar 同步通知栏；交叉过渡浮层仍淡出收宽，交棒给胶囊真身避免叠画。
+
+- 删除设置页桌面歌词分组里重复的『允许左右移动』开关，外观面板已有同一项；同步重生成 settings_search_index.g.dart。
+from :3259
+commit refs/heads/rust-local-force
+mark :3261
+author vcexml <3356141621@qq.com> 1796107980 +0800
+committer vcexml <3356141621@qq.com> 1796107987 +0800
+data 460
+fix(ui): 液态玻璃下骨架屏扫光降频，避免捕获层逐帧重抓卡死
+
+- 根因：玻璃宿主每帧全屏 toImageSync 抓图+模糊，骨架每帧重绘产生新 Picture 使捕获指纹失效，鱼骨视觉上卡住。
+
+- 修复：ShimmerLoading 在 kLiquidGlassEnabled 开启时把推进降到 ~60ms 一拍（阈值非 16 的整数倍），一次推进累计时间以保持扫光总时长不变；切玻璃时重置累加器。补降频用例。
+from :3260
+commit refs/heads/rust-local-force
+mark :3262
+author vcexml <3356141621@qq.com> 1796110175 +0800
+committer vcexml <3356141621@qq.com> 1796110175 +0800
+data 60
+feat(update): 用官网链接替代镜像下载网站入口
+from :3261
+commit refs/heads/rust-local-force
+mark :3263
+author vcexml <3356141621@qq.com> 1796110179 +0800
+committer vcexml <3356141621@qq.com> 1796110179 +0800
+data 48
+fix(ui): 骨架屏扫光周期 1500ms -> 1000ms
+from :3262
+commit refs/heads/rust-local-force
+mark :3264
+author vcexml <3356141621@qq.com> 1796110183 +0800
+committer vcexml <3356141621@qq.com> 1796110183 +0800
+data 70
+fix(glass): 液态玻璃捕获层节流重抓，避免冷启动卡死
+from :3263
+commit refs/heads/rust-local-force
+mark :3265
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796113875 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796113875 +0800
+data 73
+Merge remote-tracking branch 'origin/rust-local-two' into rust-local-two
+from :3248
+merge :3264
+commit refs/heads/rust-local-force
+mark :3266
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796124905 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796124905 +0800
+data 1299
+feat(glass): 为「我的」板块五个二级页接入页面级液态玻璃
+
+- 播放历史、听歌排行、已购三页的切换条统一封装为 GlassSegmentBar，玻璃态走 prism NavigationDock 并带计数角标，非玻璃态逐像素回落 M3EToggleButtonGroup
+- 五页均订阅 kLiquidGlassEnabled 重建，避免开关翻转后 extendBodyBehindAppBar、栏体透明与顶部内衬停在旧值
+- 玻璃态顶栏改为透明栏体 + GlassTopMask 渐隐遮罩，body 延伸到栏下，列表显式补顶部内衬与底部系统净空
+- 计数从列表首行移到页签角标，播放全部上提到顶栏 actions，TV 构建保持原布局与遥控焦点语义
+- 听歌统计页数据源切换条改为浮层范式，内容页让出顶栏与切换条高度；年度总结页无滚动列表，仅栏体、遮罩与年份行让位
+- 修复 GlassTabBar 角标在项数少于 5 时按屏宽铺满推算导致整体左移的问题，改为按 prism 药丸收窄居中规则计算锚点
+- 歌词渐变赋色新增行末白化余量：末字进度超 70% 后颜色曲线前沿外推一个白化带宽，保证行末字唱完时过曝成白，扫光亮度带不变
+- 新增 glass-pages.md 文档与 user_pages_glass_test.dart 回归钉，覆盖五页玻璃开关、运行时翻转与角标几何
+from :3265
+commit refs/heads/rust-local-force
+mark :3267
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796129101 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796129101 +0800
+data 762
+feat(cloud): 云盘页适配液态玻璃并重构容量卡
+
+- 云盘页玻璃态改为浮层头部，列表铺满 body 并从 y=0 开始，滚动内容可从玻璃胶囊背后经过
+- 容量卡、搜索框、播放按钮在玻璃态下换成 prism.LiquidGlass 面板，非玻璃态逐像素回落
+- 播放全部从计数行移至容量卡右侧的 48×48 方形按钮，玻璃态走 ElasticPress + LiquidGlass，非玻璃态走 M3EFilledButton
+- 修复百分比文案为「37%」而非「% 37」，并为环形数字添加 tabularFigures 避免入场动画抖动
+- 容量卡底部增加 AppSpacing.sm 下边距，防止玻璃面板与搜索胶囊贴死
+- 新增 cloud_music_page_glass_test.dart 覆盖玻璃开关、浮层布局、按钮形态与百分比文案
+from :3266
+commit refs/heads/rust-local-force
+mark :3268
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796129671 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796129671 +0800
+data 494
+feat(settings): 设置页搜索框适配液态玻璃
+
+- 玻璃态下搜索框外套 prism 液态玻璃胶囊，填充改透明让外层成为可视层
+- 关闭玻璃时逐像素沿用原样式，填充回落 surfaceContainerHighest 半透明实色
+- 输入行为、中文输入菜单、清除键全部沿用原 TextField，不另造搜索框
+- 新增回归测试覆盖玻璃开/关及运行时翻转，共 3 条用例
+- 更新 glass-pages 文档，补充页面内输入框的统一适配规范
+from :3267
+commit refs/heads/rust-local-force
+mark :3269
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796129831 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796129831 +0800
+data 142
+Revert "fix(glass): 液态玻璃捕获层节流重抓，避免冷启动卡死"
+
+This reverts commit 38e4467b3a2dc6c9a0c3f24beb9f0b220f72d4e7.
+from :3268
+commit refs/heads/rust-local-force
+mark :3270
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796131585 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796131585 +0800
+data 638
+feat(settings): 设置页搜索框改为固定浮层并抽取测量组件
+
+- 玻璃态下搜索框从 ListView 移出，改为固定浮层，列表铺满 body 从其后滚过，避免背后空白导致玻璃实色
+- 新增 MeasureSize 组件，抽取云盘页私有测量实现，供设置页复用，避免重复代码
+- 设置页浮层头部高度通过 MeasureSize 实测，列表 padding 动态让位，解决搜索框换行或隐藏时首行被压住的问题
+- 顶栏到搜索框间距改为 1× overhang，避免 2× 造成过大空白
+- 补充测试：验证搜索框不随列表滚动、玻璃态列表铺满 y=0 且间距合理
+from :3269
+commit refs/heads/rust-local-force
+mark :3271
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796132892 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796132892 +0800
+data 511
+fix(glass): 收紧浮层头部顶部内衬，去掉遮罩 overhang 留白
+
+- 将设置页与云音乐页的 _floatingTopInset 改为仅返回 glassTopContentInset(context)，不再叠加 kGlassTopOverhang
+- 浮层头部（玻璃卡片/胶囊）顶边直接贴到栏底，消除顶栏与卡片之间 32dp 的空白
+- 更新 glass-pages.md 文档，记录 2×、1×、0× 三档内衬的实测间距与真机反馈
+- 调整设置页搜索框玻璃测试，将顶栏到搜索框间距上限从 32dp 收紧到 12dp
+from :3270
+commit refs/heads/rust-local-force
+mark :3272
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796141166 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796141166 +0800
+data 1461
+refactor(glass): 抽取 GlassFloatingHeader，收敛五页浮层头部样板
+
+设置页（单列+双列）、云盘页、听歌统计、曲谱页此前各写一套
+Stack + Positioned + MeasureSize 浮层样板，头部高度三处写死
+（_filterBarHeight = 56、AppSpacing.xxxl、_kGlassSearchRowHeight = 60）。
+本次抽成公共组件 lib/widgets/glass_floating_header.dart，让位改用实测。
+
+两个实现要点（都踩过）：
+- 让位必须经 MediaQuery.padding.top 注入，不能在外层套 Padding —— 后者会把
+  滚动视口往下推，玻璃背后又是空白（实测 124dp）；前者由 ListView 消费成
+  padding.top，视口仍从 y=0 铺满。
+- topInset 必须由调用方在页面 context（Scaffold 之上）算好传入：body 内
+  viewPadding.top 被 Scaffold 清成 0，内衬会少一整个状态栏（实测 56 而非 80）。
+
+一起听页结构不同（内衬分散 8 处、context 在 Scaffold 之上、底部另有浮层
+按钮栏），未套组件，但拆掉孤立的 60：真实构成为 6+4+48+4+6 = 68，原先少算
+8dp；现由三个 const 相加推导，改任一内边距让位自动跟上。
+
+另记 build-and-test.md：lite 包「混入 TV 焦点符号」是自检误报（DpadFocusable
+在普通页面合法且注释中出现），判定依据与处置口径见文档。
+
+验证：settings/user/sheet/listen_together 共 423 通过，13 条为既有基线失败；
+dart-analyze lib test 0 error。
+from :3271
+commit refs/heads/rust-local-force
+mark :3273
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796142699 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796142699 +0800
+data 1700
+refactor(glass): 抽 glassAppBar 五件套工厂，消除内衬重复 getter
+
+玻璃页的顶栏四行样板（透明栏体 / scrolledUnderElevation / surfaceTintColor /
+GlassTopMask）此前每页手写一遍，各处还有细微漂移。新增
+glassAppBar(context, ...) + glassAppBarMaskHeight(context) 收成一处，
+玻璃关时四项自动回落 null，逐像素等于改造前。
+
+maskHeight 两种形态不可混：顶栏只有工具栏时不传（遮罩铺满整条栏）；有
+AppBar.bottom（页签条 / 切换条）时必须传 glassAppBarMaskHeight，否则遮罩把
+bottom 一起糊住，它就不透内容。
+
+顺带修正两处漂移：
+- favorites_page 漏 surfaceTintColor —— M3 滚动时栏体叠 tint，越滚越不透明；
+- settings_page 用 scrolledUnderElevation: 0 而非随开关，非玻璃态丢了默认。
+
+第 1 步：6 份重复的 _glassTopInset getter（listen_ranking / play_history /
+purchased / listen_wrapped / charts）内联到调用处。charts 那处保留为
+get _listTopInset（**不收 context 参数**）：必须用 State 的 context，在
+Scaffold body 内读 viewPadding.top 会拿到 0，内衬少一整个状态栏（实测踩到，
+首行距栏底断言失败）。
+
+未动两页（结构不同，硬套会引入 bug）：
+- folders_page：连 extendBodyBehindAppBar 都没有，body 是 Column(计数行, 列表)，
+  加浮顶栏会压住内容 —— 留作单独任务；
+- artist_detail_page：SliverAppBar + 写真铺满，extendBodyBehindAppBar 常开非开关。
+
+验证：user/charts/ip/settings/sheet 共 434 通过，13 条为既有基线失败
+（settings 7 + favorites 6）；dart-analyze lib test 0 error，问题总数不变。
+from :3272
+commit refs/heads/rust-local-force
+mark :3274
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796143811 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796143811 +0800
+data 1735
+feat(glass): 本地音乐两页接玻璃 — folders 页适配 + library 页补齐缺失项
+
+library_page（本地音乐主页）：切到 glassAppBar 工厂，顺带补上原先缺的
+scrolledUnderElevation 与 surfaceTintColor。缺这两项时 M3 滚动会持续给栏体
+叠色，越滚越不透明，与相邻页面观感断裂（与之前修的 favorites_page 同类）。
+glassAppBar 为此新增可选 titleSpacing：本页分类行按内容右缘对齐，需要自定义。
+
+FolderSongsPage（文件夹详情的歌曲列表）：原先完全没做玻璃适配（裸 AppBar +
+无 extendBodyBehindAppBar）。本次：
+- 补 ListenableBuilder(kLiquidGlassEnabled)：GlassLayer 只换宿主 Scope，
+  不订阅则翻转开关后栏体透明度/内衬停在旧值；
+- 五件套走 glassAppBar；
+- 计数行（N 首歌曲 + 随机播放）改成 GlassFloatingHeader 浮层。它原在 Column
+  里占位，只加 extendBodyBehindAppBar 会让列表从计数行下方才开始，顶栏遮罩
+  背后永远是空白页面底，玻璃透不出内容（云盘页/设置页同一条教训）。
+  非玻璃态仍是 Column(计数行, Expanded(列表))，逐像素不变。
+
+验证：新增 folders_page_glass_test（2 条：玻璃开结构 + 运行时翻转），已反向
+验证能抓住「未订阅开关」（改回 AlwaysStoppedAnimation 即失败）。test/modules/library
+共 51 通过、12 条失败 —— 与改动前基线集合完全一致（library_header_layout /
+local_fm_visual_alignment / local_music_controls / local_music_fab_clearance）。
+dart-analyze lib test 0 error，问题总数 299 不变。
+
+文档 §7 记录剩余 31 个未适配页面（按可达频率分级），以及 4 个可收敛的手写页。
+from :3273
+commit refs/heads/rust-local-force
+mark :3275
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796187870 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796187870 +0800
+data 1555
+fix(glass): 本地音乐顶栏搜索按钮玻璃化；一并提交在途改动
+
+搜索按钮：_buildCollapsedSearchIcon 用的是原生 IconButton，绕过了
+AppIconButton 内置的玻璃分支 —— 玻璃态顶栏里只有这枚图标是裸的，同一行的
+随机/定位/排序都是正圆玻璃（真机反馈「搜索按钮没做液态玻璃适配」）。改用
+AppIconButton 后由它按开关换成正圆玻璃 + 按压缩放。TV 分支
+_buildTvSearchIcon 不动：kTvBuild 下 kLiquidGlassSupported 为 false。
+
+同时提交工作区里在途的其余改动（按用户指示一并提交）：
+- library_page：header 改 GlassFloatingHeader 浮层；
+- favorites_page：分组头/页面玻璃适配重构；
+- just_audio 的 media3 会话与 AudioPlayer、AudioPlaybackService.kt：媒体会话相关；
+- 新增测试：library_page_glass / favorites_page_glass /
+  favorites_group_sheet_glass / app_icon_button_glass。
+
+新增 app_icon_button_glass_test（3 条）钉住「玻璃开=正圆玻璃 / 玻璃关=原生 /
+翻转互换」；已反向验证：把按钮换回原生 IconButton 会失败并报
+「调用方用的是原生 IconButton（绕过 AppIconButton）」。注意 AppIconButton
+读 kLiquidGlassEnabled.value 但不订阅，契约是调用方重建，测试里按此包了
+ListenableBuilder。
+
+验证：test/modules/library + test/modules/user + test/widgets/glass 共 185 通过，
+18 条失败与既有基线集合完全一致（library 12 + favorites 6）；
+dart-analyze lib test 0 error，问题总数 299 不变。
+from :3274
+commit refs/heads/rust-local-force
+mark :3276
+author vcexml <3356141621@qq.com> 1796110175 +0800
+committer vcexml <3356141621@qq.com> 1796178303 +0800
+data 60
+feat(update): 用官网链接替代镜像下载网站入口
+from :3260
+commit refs/heads/rust-local-force
+mark :3277
+author vcexml <3356141621@qq.com> 1796171841 +0800
+committer vcexml <3356141621@qq.com> 1796178303 +0800
+data 51
+fix(discover): remove redundant cold-start retries
+from :3276
+commit refs/heads/rust-local-force
+mark :3278
+author vcexml <3356141621@qq.com> 1796177857 +0800
+committer vcexml <3356141621@qq.com> 1796178303 +0800
+data 771
+fix(windows): 延迟玻璃挂载至发现页内容就绪
+
+Windows 冷启动时玻璃捕获层每帧同步光栅化整帧背景做采样，与首屏绘制和数据加载抢资源，冷启动进发现页冻结约 4 秒。此前只等原生 firstFrameCommitted 一道门，玻璃挂载后仍逐帧重抓，冻结依旧。
+
+改为两道启动门：
+- markWindowsGlassStartupReady：原生 runner 提交并解除首帧遮蔽（第一道）。
+- markWindowsGlassContentReady：发现页全部初始区块进入终态并完成绘制后开启（第二道，由 DiscoverPage 在数据加载完成并 postFrame 回调时触发）。
+
+两道门都开后才把暂存的玻璃偏好写入 kLiquidGlassEnabled，玻璃宿主才挂载，避免首屏捕获抢占首屏绘制与交互。
+from :3277
+commit refs/heads/rust-local-force
+mark :3279
+author vcexml <3356141621@qq.com> 1796182702 +0800
+committer vcexml <3356141621@qq.com> 1796182702 +0800
+data 417
+fix(android): 声明 OPlus 媒体历史兼容模式通过 ColorOS 锁屏岛包过滤
+
+部分 ColorOS 17 在媒体会话进入 OPlus media-history 管线前按包过滤
+播放器，导致锁屏岛拿不到 lyricInfo（oppopad 正常、手机不显示的
+头号嫌疑）。按锁屏歌词桥接协议 §10 声明 meta-data，表明本应用按
+media-history 兼容模式运行；已用 aapt 验证打进构建产物。
+from :3278
+commit refs/heads/rust-local-force
+mark :3280
+author vcexml <3356141621@qq.com> 1796183173 +0800
+committer vcexml <3356141621@qq.com> 1796183173 +0800
+data 462
+fix(android): 歌词提交时检测封面丢失并按类型重建 metadata
+
+部分 ColorOS 上 MediaMetadata.Builder(existing)（buildUpon）会丢
+bitmap 状态，导致锁屏岛不渲染 lyricInfo（桥接协议 §7 已知坑）。
+doApplySessionTitleArtistAndLyricInfo 在 build 后检测 artworkData
+丢失，改用空 typed Builder 按类型逐字段复制并重新挂回封面；
+不联网补封面、不伪造封面。Gradle assembleDebug 验证通过。
+from :3279
+commit refs/heads/rust-local-force
+mark :3281
+author Little-White3110 <53994162+Little-White3110@users.noreply.github.com> 1796187098 +0800
+committer GitHub <noreply@github.com> 1796187098 +0800
+data 58
+Merge branch 'zzyoxml:rust-local-two' into rust-local-two
+from :3271
+merge :3280
+commit refs/heads/rust-local-force
+mark :3282
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796188153 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796188153 +0800
+data 1283
+Merge origin/rust-local-two：解决 AudioPlayer.java 冲突
+
+冲突点在 doApplySessionTitleArtistAndLyricInfo 的 metadata 提交处，两边改的是同一个
+updated 变量，但目的不同、互不排斥：
+
+- 我方（a0478d7c 等）：新增 logSessionMetadataStage 埋点，记录本次提交的 metadata 快照；
+- 远端（f2eca3c6）：ColorOS 上 MediaMetadata.Builder(existing) 可能丢 bitmap，检测到
+  artworkData 丢失时按类型重建并补回封面。
+
+解法：保留远端重建分支，把日志调用移到重建之后。若按原位置（重建前）打日志，在丢封面的
+场景里会记录 hasArt=false 的旧值，与真正提交给 media3 的内容不符 —— 那正是远端这条修复
+要解决的问题。提交顺序现为：重建封面 → 记录日志 → replaceMediaItem。
+
+其余 4 个自动合并文件（AndroidManifest / glass_mode / discover_page /
+glass_layer_startup_test）经核对均为远端单边改动，我方未触碰。
+
+验证：dart-analyze lib test 0 error（299 issues，与合并前一致）；glass_layer_startup
+4/4 通过；discover 相关 35 通过，3 条 discover_responsive_test 失败已用 worktree 在
+origin/rust-local-two 干净副本上复现，属既有基线失败，与本次合并无关。
+from :3275
+merge :3281
+commit refs/heads/rust-local-force
+mark :3283
+author Little-White3110 <53994162+Little-White3110@users.noreply.github.com> 1796188645 +0800
+committer GitHub <noreply@github.com> 1796188645 +0800
+data 124
+Merge pull request #202 from Little-White3110/rust-local-two
+
+Enhance glass UI and inline scroll features in lyrics section
+from :3280
+merge :3282

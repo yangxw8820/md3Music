@@ -3,6 +3,7 @@ import 'dart:ui' as ui;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../core/glass/glass_mode.dart';
 import '../core/services/player_frame_driver.dart';
 
 class FadeInUp extends StatefulWidget {
@@ -198,7 +199,7 @@ class ShimmerLoading extends StatefulWidget {
 class _ShimmerLoadingState extends State<ShimmerLoading>
     with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   /// 一轮扫光的时长。
-  static const Duration _period = Duration(milliseconds: 1500);
+  static const Duration _period = Duration(milliseconds: 1000);
 
   /// 仅作「进度值容器」：其 Ticker 永不启动（见 [_onTick]），
   /// 帧生产由共享 60fps 节拍限制（AGENTS.md §10.4.1）。
@@ -213,12 +214,26 @@ class _ShimmerLoadingState extends State<ShimmerLoading>
   /// App 是否退到后台（引擎不产帧，Timer 空转纯属唤醒浪费）。
   bool _appSuspended = false;
 
+  /// 累计的帧间隔，用于液态玻璃开启时降频推进（见 [_onTick]）。
+  double _accumulatedMs = 0.0;
+
+  /// 液态玻璃开启时，玻璃宿主每帧都要全屏同步抓图 + 模糊；骨架每帧重绘会让
+  /// 捕获指纹失效、把整帧拖进逐帧重抓，视觉上「鱼骨卡住」。此时把扫光推进
+  /// 降到 ~60ms 一拍（阈值取非整数倍，避免退化为整数倍帧率），显著降低捕获压力。
+  static const double _glassThrottleMs = 60.0;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    kLiquidGlassEnabled.addListener(_onGlassChanged);
     _controller = AnimationController(vsync: this, duration: _period);
     _syncDriver();
+  }
+
+  void _onGlassChanged() {
+    // 切换玻璃时重置累加器，避免沿用一个不完整的间隔。
+    _accumulatedMs = 0.0;
   }
 
   /// 共享 `Timer` 不受 `TickerMode` 约束（§10.3），必须自行同步挂起。
@@ -258,15 +273,25 @@ class _ShimmerLoadingState extends State<ShimmerLoading>
   }
 
   /// 共享节拍回调：按一轮时长步进进度（0→1 循环）。
+  /// 液态玻璃开启时降频【重绘】但保持扫光总时长不变：累积到阈值才推进一次，
+  /// 一次推进累计的时间，既减轻玻璃捕获层逐帧全屏重抓的压力，又不让扫光变慢。
   void _onTick() {
-    _controller.value = (_controller.value +
-            PlayerFrameDriver.step.inMilliseconds / _period.inMilliseconds) %
-        1.0;
+    final stepMs = PlayerFrameDriver.step.inMilliseconds;
+    double advanceMs = stepMs.toDouble();
+    if (kLiquidGlassEnabled.value) {
+      _accumulatedMs += stepMs;
+      if (_accumulatedMs < _glassThrottleMs) return;
+      advanceMs = _accumulatedMs;
+      _accumulatedMs = 0.0;
+    }
+    _controller.value =
+        (_controller.value + advanceMs / _period.inMilliseconds) % 1.0;
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    kLiquidGlassEnabled.removeListener(_onGlassChanged);
     if (_driverBound) {
       PlayerFrameDriver.instance.removeListener(_onTick);
       _driverBound = false;

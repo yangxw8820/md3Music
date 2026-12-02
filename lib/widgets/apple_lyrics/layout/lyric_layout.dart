@@ -585,6 +585,55 @@ class LyricLayout {
   /// 由用户在设置页调节（[LyricPreferences.alignPosition]）。
   static double get alignPosition => LyricPreferences.instance.alignPosition;
 
+  /// 超长换行行「行顶保底」安全上沿（px）：与歌词区上下 24px 渐隐带同值。
+  /// 行盒顶高于此值时首行会被渐隐/裁掉，仅对超长行生效；正常行不触发。
+  static const double tallLineSafeTopPx = 24.0;
+
+  /// 把行滚动目标钳到「行顶不越过安全上沿」。
+  ///
+  /// 正常行：`anchorY − lineHeight/2` 远大于安全上沿，原样返回（零回归）；
+  /// 超长换行行：居中会把行顶推到视口上方，此时把目标钳到
+  /// `tallLineSafeTopPx − lineTop`，保证该行首行可见。
+  /// 视口未知（<=0，如无 LayoutBuilder 的预览）时不钳制。
+  static double clampTargetYToKeepLineTopVisible({
+    required double targetY,
+    required double lineTop,
+    required double viewportHeight,
+  }) {
+    if (viewportHeight <= 0) return targetY;
+    final double minTargetY = tallLineSafeTopPx - lineTop;
+    return targetY < minTargetY ? minTargetY : targetY;
+  }
+
+  /// 慢-快-慢三次缓动（smoothstep）：`3t²−2t³`，两端一阶导为 0。
+  /// [t] 钳到 [0,1]。行内滚动的单次 tween 用它做位置插值。
+  static double smoothstepEase(double t) {
+    final double p = t.clamp(0.0, 1.0).toDouble();
+    return p * p * (3.0 - 2.0 * p);
+  }
+
+  /// 当前行是否需要行内滚动：行盒顶按 [anchorY] 居中时，下界超过安全下界。
+  static bool needsInlineScroll({
+    required double lineHeight,
+    required double anchorY,
+    required double safeBottomY,
+  }) => (anchorY + lineHeight / 2) > safeBottomY + 1e-9;
+
+  /// 行内滚动目标偏移（px，负 = 内容上移）。
+  ///
+  /// [rowBoxTopOffset] = 行盒顶相对锚点的偏移（负 = 在锚点上方，= −lineHeight/2）；
+  /// [wordYInLine] = 当前唱字相对行盒顶的 y。其视口 y = anchorY + rowBoxTopOffset + wordYInLine。
+  /// 超过 [safeBottomY] 时把该字拉回安全下界（只上推、不下拽）。
+  static double inlineScrollTargetOffset({
+    required double wordYInLine,
+    required double rowBoxTopOffset,
+    required double anchorY,
+    required double safeBottomY,
+  }) {
+    final double screenY = anchorY + rowBoxTopOffset + wordYInLine;
+    return screenY > safeBottomY ? safeBottomY - screenY : 0.0;
+  }
+
   /// overscan：视口上下额外预渲染像素
   static const double overscanPx = 300;
 

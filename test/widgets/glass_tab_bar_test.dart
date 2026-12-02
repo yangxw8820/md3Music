@@ -230,44 +230,20 @@ void main() {
     expect(_dockIndex(tester), 1, reason: '横滑到第 2 页后 Dock 指示器应跟到 1');
   });
 
-  testWidgets('角标骑在图标右下角：不脱离图标，也不完全进入图标', (tester) async {
-    kLiquidGlassEnabled.value = true;
-    tester.view.physicalSize = const Size(1080, 2400);
-    tester.view.devicePixelRatio = 3.0;
-    addTearDown(() {
-      tester.view.resetPhysicalSize();
-      tester.view.resetDevicePixelRatio();
-    });
-    await tester.pumpWidget(MaterialApp(
-      localizationsDelegates: const [GlassUiLocalizations.delegate],
-      builder: (context, child) => GlassLayer(
-        enabled: true,
-        tier: GlassTier.standard,
-        child: child!,
-      ),
-      home: Scaffold(
-        appBar: AppBar(
-          bottom: GlassTabBar(
-            labels: const ['曲目', '专辑', '艺术家', '文件夹', '收藏'],
-            selectedIndex: 0,
-            badges: const {0: '12', 3: '8'},
-            materialBuilder: () => const SizedBox(height: kTextTabBarHeight),
-          ),
-        ),
-        body: const SizedBox.shrink(),
-      ),
-    ));
-    await _pumpFrames(tester);
-
+  /// 角标必须骑在**自己那一格图标**的右下角。
+  ///
+  /// 两种形态都要成立：项数 ≥ 5 时药丸铺满整宽，项数 < 5 时 prism 会把药丸
+  /// 收紧到 `count × 86 + 16` 并居中（2 项 = 188）。后者是按「屏宽铺满」推算
+  /// 角标时的经典翻车点——角标整体左移，落到左边那格图标上（真机反馈
+  /// 「数字的位置不对」）。故两种形态共用同一组断言。
+  void expectBadgesRideIcons(
+    WidgetTester tester, {
+    required Map<int, String> badges,
+  }) {
     // prism 的 GlyphIcon 未公开导出，按 runtimeType 名取图标 RenderBox。
     final icons = find.byWidgetPredicate(
       (w) => w.runtimeType.toString() == 'GlyphIcon',
     );
-    final RenderBox icon0 = tester.renderObject(icons.at(0));
-    final RenderBox icon3 = tester.renderObject(icons.at(3));
-    final Rect icon0Rect = icon0.localToGlobal(Offset.zero) & icon0.size;
-    final Rect icon3Rect = icon3.localToGlobal(Offset.zero) & icon3.size;
-
     // 角标胶囊（文字的父 RenderBox 链上第一个带 decoration 的盒）。
     Rect badgeRectOf(String label) {
       final RenderBox text =
@@ -280,22 +256,63 @@ void main() {
       return box.localToGlobal(Offset.zero) & box.size;
     }
 
-    for (final (icon, label) in [
-      (icon0Rect, '12'),
-      (icon3Rect, '8'),
-    ]) {
-      final Rect badge = badgeRectOf(label);
-      // 中心落在图标右缘内侧一点：既不到图标中心、也不飞到图标外。
-      final double centerX = badge.center.dx;
-      expect(centerX, greaterThan(icon.center.dx),
+    for (final entry in badges.entries) {
+      final RenderBox icon = tester.renderObject(icons.at(entry.key));
+      final Rect iconRect = icon.localToGlobal(Offset.zero) & icon.size;
+      final Rect badge = badgeRectOf(entry.value);
+      final String label = entry.value;
+      // 水平：中心落在图标右缘内侧一点（半压半出），且不能漂到相邻图标上。
+      expect(badge.center.dx, greaterThan(iconRect.center.dx),
           reason: '$label 角标应偏图标右侧');
-      expect(centerX, lessThan(icon.right),
+      expect(badge.center.dx, lessThan(iconRect.right),
           reason: '$label 角标中心应在图标右缘内侧（半压半出）');
       // 垂直：搭在图标下缘附近——上缘在图标内，下缘微微探出。
-      expect(badge.top, lessThan(icon.bottom),
+      expect(badge.top, lessThan(iconRect.bottom),
           reason: '$label 角标上缘应压在图标内');
-      expect(badge.bottom, greaterThan(icon.bottom),
+      expect(badge.bottom, greaterThan(iconRect.bottom),
           reason: '$label 角标下缘应微探出图标');
     }
-  });
+  }
+
+  for (final (name, labels, badges) in [
+    (
+      '5 项铺满整宽',
+      const ['曲目', '专辑', '艺术家', '文件夹', '收藏'],
+      const {0: '12', 3: '8'},
+    ),
+    // 2 项：药丸被 prism 收紧并居中（历史 / 排行 / 已购三页的真实形态）
+    ('2 项药丸收窄居中', const ['最近一周', '全部累计'], const {0: '7', 1: '23'}),
+  ]) {
+    testWidgets('角标骑在图标右下角（$name）', (tester) async {
+      kLiquidGlassEnabled.value = true;
+      tester.view.physicalSize = const Size(1080, 2400);
+      tester.view.devicePixelRatio = 3.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+      await tester.pumpWidget(MaterialApp(
+        localizationsDelegates: const [GlassUiLocalizations.delegate],
+        builder: (context, child) => GlassLayer(
+          enabled: true,
+          tier: GlassTier.standard,
+          child: child!,
+        ),
+        home: Scaffold(
+          appBar: AppBar(
+            bottom: GlassTabBar(
+              labels: labels,
+              selectedIndex: 0,
+              badges: badges,
+              materialBuilder: () => const SizedBox(height: kTextTabBarHeight),
+            ),
+          ),
+          body: const SizedBox.shrink(),
+        ),
+      ));
+      await _pumpFrames(tester);
+
+      expectBadgesRideIcons(tester, badges: badges);
+    });
+  }
 }

@@ -47,6 +47,11 @@
         <meta-data android:name="support_vivo_musicwidgetmix_value" android:value="1001" />
         <meta-data android:name="support_vivo_musicwidgetmix_token" android:value="81ed19dacbe2c11fa52a129e3815037c62abc5aee1d5a39f9240c35a09e07eb2" />
         <meta-data android:name="support_vivo_musicwidgetmix_logo_color" android:value="\#00FFFF\#FFFFFF" />
+        <!-- ColorOS 17（OPlus）锁屏岛歌词：部分 ColorOS 会在媒体会话进入 OPlus
+             media-history / blacklist 管线前按包过滤播放器，声明此 meta-data
+             表明本应用按 media-history 兼容模式运行（协议 §10；不安装 Bridge
+             时由 SystemUI 原生消费 lyricInfo）。仅影响 OPlus 管线，不影响其他 ROM。 -->
+        <meta-data android:name="io.github.andrealtb.lockscreenlyrics.OPLUS_MEDIA_HISTORY" android:value="true" />
         <activity
             android:name=".MainActivity"
             android:exported="true"

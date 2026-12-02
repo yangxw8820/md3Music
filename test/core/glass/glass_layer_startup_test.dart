@@ -28,12 +28,16 @@ void main() {
     expect(find.byType(prism.LiquidGlassHost), findsOneWidget);
   });
 
-  testWidgets('Windows等待原生首帧提交信号才挂玻璃宿主', (tester) async {
+  testWidgets('Windows等待原生首帧与发现页内容就绪后才挂玻璃宿主', (tester) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.windows;
     resetWindowsGlassStartupGateForTesting();
     try {
       setLiquidGlassEnabled(true);
       expect(kLiquidGlassEnabled.value, isFalse);
+      // 首帧提交前 notifier 仍为 false，但待生效偏好必须为 true —— 冷启动的
+      // 「玻璃强制开悬浮播放器」读的就是这个 getter（见 app.dart
+      // _loadSecondaryPlayerEnabled / _loadSecondaryPlayerOnPrimary）。
+      expect(kLiquidGlassEnabledOrPending, isTrue);
       await tester.pumpWidget(
         MaterialApp(
           builder: (context, child) => ValueListenableBuilder<bool>(
@@ -64,10 +68,79 @@ void main() {
         null,
       );
       await tester.pump();
+      expect(kLiquidGlassEnabled.value, isFalse);
+      expect(kLiquidGlassEnabledOrPending, isTrue);
+      expect(find.byType(prism.LiquidGlassHost), findsNothing);
+
+      markWindowsGlassContentReady(allInitialSectionsSettled: false);
+      await tester.pump();
+      expect(kLiquidGlassEnabled.value, isFalse);
+      expect(kLiquidGlassEnabledOrPending, isTrue);
+      expect(find.byType(prism.LiquidGlassHost), findsNothing);
+
+      markWindowsGlassContentReady(allInitialSectionsSettled: true);
+      await tester.pump();
+      expect(kLiquidGlassEnabled.value, isTrue);
+      expect(kLiquidGlassEnabledOrPending, isTrue);
+      expect(find.byType(prism.LiquidGlassHost), findsOneWidget);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      debugDefaultTargetPlatformOverride = null;
+      resetWindowsGlassStartupGateForTesting();
+    }
+  });
+
+  testWidgets('Windows内容先绘制时仍等待原生首帧提交', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    resetWindowsGlassStartupGateForTesting();
+    try {
+      setLiquidGlassEnabled(true);
+      await tester.pumpWidget(
+        MaterialApp(
+          builder: (context, child) => ValueListenableBuilder<bool>(
+            valueListenable: kLiquidGlassEnabled,
+            builder: (context, enabled, _) => GlassLayer(
+              enabled: enabled,
+              tier: GlassTier.standard,
+              child: child!,
+            ),
+          ),
+          home: const Scaffold(body: Text('startup-content')),
+        ),
+      );
+
+      markWindowsGlassContentReady(allInitialSectionsSettled: true);
+      await tester.pump();
+      expect(kLiquidGlassEnabled.value, isFalse);
+      expect(kLiquidGlassEnabledOrPending, isTrue);
+      expect(find.byType(prism.LiquidGlassHost), findsNothing);
+
+      final message = const StandardMethodCodec().encodeMethodCall(
+        const MethodCall('firstFrameCommitted'),
+      );
+      await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+        'md3music/startup',
+        message,
+        null,
+      );
+      await tester.pump();
       expect(kLiquidGlassEnabled.value, isTrue);
       expect(find.byType(prism.LiquidGlassHost), findsOneWidget);
     } finally {
       await tester.pumpWidget(const SizedBox.shrink());
+      debugDefaultTargetPlatformOverride = null;
+      resetWindowsGlassStartupGateForTesting();
+    }
+  });
+
+  testWidgets('首帧提交前暂停态：关闭玻璃时待生效偏好为 false', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    resetWindowsGlassStartupGateForTesting();
+    try {
+      setLiquidGlassEnabled(false);
+      expect(kLiquidGlassEnabled.value, isFalse);
+      expect(kLiquidGlassEnabledOrPending, isFalse);
+    } finally {
       debugDefaultTargetPlatformOverride = null;
       resetWindowsGlassStartupGateForTesting();
     }

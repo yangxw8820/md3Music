@@ -405,14 +405,16 @@ class _RankSongPageState extends State<_RankSongPage> {
 
   bool _isLoading = true;
 
-  /// 玻璃态列表顶部内衬：顶栏总高 + 2×遮罩 overhang（玻璃关为 0）。
+  /// 玻璃态列表顶部内衬：顶栏总高 + 2×遮罩 overhang，且不小于 [AppSpacing.lg]。
   ///
-  /// **必须在页面 context（Scaffold 之上）取值**：`Scaffold` 会给 body 注入
-  /// 一份 `removeTopPadding: appBar != null` 的 MediaQuery，在 body 子树里读
-  /// `viewPadding.top` 会拿到 **0**，内衬就少了状态栏那一段（实测 56 而非 80，
-  /// 首行会被遮罩的渐隐区压住）。本 getter 用 State 的 context，读的是真实值；
-  /// 与 `favorites_page._listTopInset` 同源写法。
-  double get _glassTopInset => glassTopContentInsetWithMask(context);
+  /// **必须取 State 的 context（Scaffold 之上）**，不能改用 body 子树里的
+  /// context：Scaffold 给 body 注入的是 `removeTopPadding: appBar != null` 的
+  /// MediaQuery，在那里读 `viewPadding.top` 会拿到 0，少一整个状态栏
+  /// （实测 56 而非 80，首行被压进渐隐区）。因此本方法**不收 context 参数**。
+  double get _listTopInset {
+    final double inset = glassTopContentInsetWithMask(context);
+    return inset > AppSpacing.lg ? inset : AppSpacing.lg;
+  }
 
   @override
   void dispose() {
@@ -496,11 +498,9 @@ class _RankSongPageState extends State<_RankSongPage> {
                     // 这里读到的就是含预留后的值，不能再叠一次。
                     padding: EdgeInsets.fromLTRB(
                       6,
-                      // 玻璃态用完整内衬（顶栏 + 2×overhang）替换原来的 16dp：
-                      // 两者相加会让首行落到栏底 56dp 外，多出一段无用留白。
-                      _glassTopInset > AppSpacing.lg
-                          ? _glassTopInset
-                          : AppSpacing.lg,
+                      // 玻璃态用完整内衬（顶栏总高 + 2×遮罩 overhang）替换原来的
+                      // 16dp：两者相加会让首行落到栏底外多出一段无用留白。
+                      _listTopInset,
                       6,
                       AppSpacing.lg + MediaQuery.paddingOf(context).bottom,
                     ),

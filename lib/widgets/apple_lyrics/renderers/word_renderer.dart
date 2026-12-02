@@ -108,6 +108,64 @@ class WordRenderer {
   /// 已播字回到 0，未播字保持 0，当前字上浮。
   List<double> _wordYOffsets = const <double>[];
 
+  /// 行内滚动：视口高（px）。<=0 表示未启用，退化为旧行为。
+  double viewportHeight = 0;
+
+  /// 行内滚动：当前行盒按 alignPosition 锚定后的锚点 y（px）。
+  double currentLineAnchorY = 0;
+
+  /// 用户手动滚动歌词期间冻结行内滚动（不推进、不回收）。
+  bool inlineScrollFrozen = false;
+
+  /// 行内滚动 tween 时长（ms）。
+  static const double _inlineScrollDurationMs = 240;
+
+  /// 行内滚动目标偏移（px，负 = 内容上移）。
+  double _inlineScrollTargetY = 0;
+
+  /// 行内滚动当前偏移（px）。
+  double _inlineScrollY = 0;
+
+  /// tween 起点 / 终点 / 已走时长（ms）。-1 = 无进行中的 tween。
+  double _inlineScrollFromY = 0;
+  double _inlineScrollToY = 0;
+  double _inlineScrollElapsedMs = -1;
+
+  /// 当前行内滚动偏移（px；供视图/测试读取）。
+  double get inlineScrollY => _inlineScrollY;
+
+  /// tween 是否正在进行（含目标已到但尚未收敛）。
+  bool get _inlineScrollAnimating =>
+      _inlineScrollElapsedMs >= 0 ||
+      (_inlineScrollY - _inlineScrollTargetY).abs() >= 0.5;
+
+  /// 仅测试：本次 paintLine 施加的 y 位移。
+  @visibleForTesting
+  double debugLastPaintOffsetY = 0;
+
+  /// 仅测试：跳过几何计算直接设定目标。
+  @visibleForTesting
+  void debugSetInlineScrollTargetForTest(double target) {
+    _setInlineScrollTarget(target);
+  }
+
+  /// 行绑定期缓存：每个视觉行盒顶相对行盒顶的 y（主行 0，换行行累加）。
+  List<double> _rowTopOffsets = const <double>[];
+
+  /// [_rowTopOffsets] 缓存对应的字号（字号变化时随 `_ensureBound` 一起失效）。
+  double _rowTopOffsetsFontSize = -1;
+
+  /// 更新行内滚动目标：无进行中的 tween 时新起一段；进行中只改终点、不重置进度。
+  void _setInlineScrollTarget(double target) {
+    if ((target - _inlineScrollToY).abs() < 0.01) return;
+    _inlineScrollTargetY = target;
+    if (_inlineScrollElapsedMs < 0) {
+      _inlineScrollFromY = _inlineScrollY;
+      _inlineScrollElapsedMs = 0;
+    }
+    _inlineScrollToY = target;
+  }
+
   /// 已播字上浮幅度（px，向上为负）。
   ///
   /// 由用户在设置页"歌词动画 → 已播字上浮高度"调节
@@ -251,6 +309,16 @@ class WordRenderer {
   /// 仅测试：各 word 最近一次 set text 的 tint 键列表（0xRRGGBB）。
   @visibleForTesting
   List<int> get debugTintKeysForTest => List<int>.of(_lastSetTints);
+
+  /// 仅测试：最近一次辉光层使用的 ramp 颜色（含背景增透提亮）。
+  /// 用于断言「背景增透辉光比字本体更亮」，不参与绘制。
+  @visibleForTesting
+  List<Color>? debugLastGlowRampColorsForTest;
+
+  /// 仅测试：本帧过曝曲线实际使用的光前沿（含行末白化余量）。
+  /// 用于锁定"行末字唱完时前沿被外推一个白化带宽"，不参与绘制。
+  @visibleForTesting
+  double? debugFillFrontForTest;
 
   /// 渐变路径复用的 Paint 实例（避免每帧新建，减少 GC）。
   /// 渐变路径稳态下每帧只改 shader，0 次 layout。
@@ -428,6 +496,22 @@ class WordRenderer {
   static const double _glowRimWeight = 1.00;
   static const double _glowBloomWeight = 0.45;
   static const double _glowHazeWeight = 0.20;
+
+  // ============== 背景增透模式下的辉光提亮 ==============
+  //
+  // 背景增透的条带取色是「提亮加饱和后的背景色」，典型落在中间调；
+  // 强调字的辉光层与字本体同色（都取自过曝曲线），半透明字盖在同色辉光上
+  // 合成后仍是中间调，用户观感为「辉光提不亮字本体」。
+  // 只在背景增透模式下把**辉光层**的颜色朝白提升（字本体正文/未强调区不动），
+  // 让半透明字本体透出更亮的光晕；未强调区与过曝曲线仍保留原取色。
+  static const double _backgroundBloomGlowLift = 0.75;
+
+  /// 背景增透辉光提亮：把通道值朝 255 提升 [_backgroundBloomGlowLift]，返回 0~255。
+  @visibleForTesting
+  static int liftGlowColorForTest(int channel) {
+    final int c = channel.clamp(0, 255);
+    return (c + (255 - c) * _backgroundBloomGlowLift).round().clamp(0, 255);
+  }
 
   /// 辉光精灵外扩（px）：以最外层半径的 3σ 为准，保证光晕不被裁切。
   static double _glowSpritePad(double fontSize) =>
@@ -769,6 +853,20 @@ class WordRenderer {
   /// - early-exit 已收敛字：90% 的字已收敛，跳过乘法运算
   void tick(double dt, int currentTimeMs, {bool isPlaying = true}) {
     if (dt <= 0) return;
+    // === 行内滚动推进（240ms smoothstep tween，端点可跟随）===
+    // 目标由 paintLine 每帧按当前演唱字位置刷新；用户拖动歌词期间冻结。
+    if (viewportHeight > 0 && !inlineScrollFrozen && _inlineScrollElapsedMs >= 0) {
+      _inlineScrollElapsedMs += dt * 1000;
+      final double t = (_inlineScrollElapsedMs / _inlineScrollDurationMs)
+          .clamp(0.0, 1.0);
+      _inlineScrollY = _inlineScrollFromY +
+          (_inlineScrollToY - _inlineScrollFromY) *
+              LyricLayout.smoothstepEase(t);
+      if (t >= 1.0) {
+        _inlineScrollY = _inlineScrollToY;
+        _inlineScrollElapsedMs = -1;
+      }
+    }
     if (_boundLine == null || _boundLine!.words.isEmpty) return;
 
     final double dark = _unplayedTextAlpha;
@@ -822,7 +920,7 @@ class WordRenderer {
           charStates[k] = EmphasizeState.idle;
         }
       }
-      _isConverged = !anyChanged;
+      _isConverged = !anyChanged && !_inlineScrollAnimating;
       _currentWordIdx = -1;
       _intraWordProgress = 0.0;
       _maskX = -1.0;
@@ -1082,7 +1180,7 @@ class WordRenderer {
       }
     }
     // v3 优化：跟踪 alpha/Y offset 是否仍在变化（用于 AppleLyricsView 判断停止 Ticker）
-    _isConverged = !anyChanged;
+    _isConverged = !anyChanged && !_inlineScrollAnimating;
   }
 
   // ============== 绘制 ==============
@@ -1131,6 +1229,13 @@ class WordRenderer {
     final bool isNewLine =
         !identical(_boundLine, line) || _boundFontSize != fontSize;
     _ensureBound(line, fontSize);
+    debugLastPaintOffsetY = inlineScrollFrozen ? 0 : _inlineScrollY;
+    final bool scrollApplied = debugLastPaintOffsetY.abs() > 0.01;
+    if (scrollApplied) {
+      canvas.save();
+      canvas.translate(0, debugLastPaintOffsetY);
+    }
+    try {
     if (isNewLine) {
       _debugLogWrap(line, fontSize, maxWidth, plan);
     }
@@ -1257,6 +1362,40 @@ class WordRenderer {
     // 换行内部行高 = 主行高 × 0.8（与 LyricLayout.measureLineHeight 一致）
     final double wrapLineHeight =
         mainLineHeight * LyricLayout.wrapLineHeightFactor;
+    if (_isActive && viewportHeight > 0 && plan.rowCount > 1) {
+      final double lineHeightPx = mainLineHeight +
+          (plan.rowCount - 1) * wrapLineHeight;
+      final double safeBottomY =
+          viewportHeight * (LyricLayout.alignPosition + 0.5);
+      if (LyricLayout.needsInlineScroll(
+        lineHeight: lineHeightPx,
+        anchorY: currentLineAnchorY,
+        safeBottomY: safeBottomY,
+      )) {
+        final int cur = _currentWordIdx.clamp(0, line.words.length - 1);
+        final int row = plan.rowIndexOfUnit(cur);
+        if (_rowTopOffsets.length != plan.rowCount ||
+            _rowTopOffsetsFontSize != fontSize) {
+          _rowTopOffsets = List<double>.generate(
+            plan.rowCount,
+            (r) => r == 0 ? 0 : mainLineHeight + (r - 1) * wrapLineHeight,
+          );
+          _rowTopOffsetsFontSize = fontSize;
+        }
+        _setInlineScrollTarget(
+          LyricLayout.inlineScrollTargetOffset(
+            wordYInLine: _rowTopOffsets[row],
+            rowBoxTopOffset: -lineHeightPx / 2,
+            anchorY: currentLineAnchorY,
+            safeBottomY: safeBottomY,
+          ),
+        );
+      } else {
+        _setInlineScrollTarget(0);
+      }
+    } else {
+      _setInlineScrollTarget(0);
+    }
     final double lineHeight = LyricLayout.lineHeight;
 
     // === 行级渐变参数（核心：行级 maskX 模型）===
@@ -1297,12 +1436,29 @@ class WordRenderer {
     // === 「渐变赋色」光前沿与过曝曲线参数 ===
     // 光前沿（行内坐标）：sweep 取扫光前端，classic 取 maskX；前沿无效时
     // （未开启 / 非当前行渐变 / 行未开唱）为 null，曲线整体退化为原有混色。
-    final double? fillFront =
+    final double? baseFillFront =
         sweepMode ? _sweepFront : (useGradient ? _maskX : null);
     // 颜色曲线带宽独立且宽于亮度锐带：后方白化余韵 ~1.6em、前方回落 ~1.2em，
     // 让过曝跨多个字流动，不再逐词跳变（用户 2026-11-20 反馈）。
     final double bloomW1 = fontSize * 1.6;
     final double bloomW2 = fontSize * 1.2;
+    // 行末白化余量（用户 2026-12-01 反馈「每行最后一个字无法变白」）：
+    // 白化判据是 hB = (front - x)/w1 达到 1（见 fillBloomColorForTest），
+    // 需要前沿越过字符 w1（=1.6em）；但扫光前端的行程域只到「行末 + feather/2」
+    // （≈0.5em），行末字 hB ≈ 0.06~0.11，永远停在取色中间调。
+    // 中间字靠后续字继续推进前沿而能白化，行末字后面没有行程可用，故只对
+    // 「当前字是行内最后一字」且进入末段后，把**颜色曲线**的前沿向行尾外推
+    // bloomW1，使 hB 能到 1。tailT² 平滑起步，进度 0.7 之前余量为 0，
+    // 中间字与行末字前段逐像素不变。只加在 fillFront（颜色专用），
+    // 不动 _sweepFront（扫光亮度带）与 sweepRampFor，扫光观感不变。
+    final double tailT =
+        (_currentWordIdx == line.words.length - 1 && line.words.isNotEmpty)
+        ? ((_intraWordProgress - 0.7) / 0.3).clamp(0.0, 1.0).toDouble()
+        : 0.0;
+    final double? fillFront = baseFillFront == null
+        ? null
+        : baseFillFront + bloomW1 * tailT * tailT;
+    debugFillFrontForTest = fillFront;
 
     // 「渐变赋色」过曝取色（行内坐标 [xRow]）：返回 (r,g,b)，曲线不可用
     // 时返回全 null——调用方回落原有混色（零回归）。
@@ -1725,6 +1881,9 @@ class WordRenderer {
         alpha: transAlpha,
         image: flipImage,
       );
+    }
+    } finally {
+      if (scrollApplied) canvas.restore();
     }
   }
 
@@ -2263,10 +2422,20 @@ class WordRenderer {
         final ({double base, double extra}) glowAlpha = _glowDrawAlpha(
           st.glowLevel,
         );
+        // 背景增透：条带取色是中间调，与字本体同色的辉光透不过半透明字，
+        // 观感"提不亮本体"。只把辉光层朝白提亮，正文/未强调区保持原色；
+        // 降级路径与 ramp 精灵路径共用同一组提升色，观感一致。
+        final bool bgBloomGlow =
+            gradientFill &&
+            LyricPreferences.instance.fillStyle ==
+                LyricFillStyle.backgroundBloom;
+        final int glowR = bgBloomGlow ? liftGlowColorForTest(tintR) : tintR;
+        final int glowG = bgBloomGlow ? liftGlowColorForTest(tintG) : tintG;
+        final int glowB = bgBloomGlow ? liftGlowColorForTest(tintB) : tintB;
         final ColorFilter glowTint = _glowTint(
-          tintR,
-          tintG,
-          tintB,
+          glowR,
+          glowG,
+          glowB,
           glowAlpha.base,
         );
         final double pad = _glowSpritePad(fontSize);
@@ -2323,6 +2492,23 @@ class WordRenderer {
             sprite.width / _glowSpriteSupersample.toDouble(),
             sprite.height / _glowSpriteSupersample.toDouble(),
           );
+          // 颜色与 stops 取文字层同一套（classic 端点 / sweep 停点合成，
+          // 均含「渐变赋色」过曝曲线口径）；背景增透时**只把辉光层**朝白提升，
+          // 让半透明字本体透出更亮的光晕，未强调区/正文保持原取色。
+          List<Color> rampColors =
+              sweepRamp == null ? classicRampColors : sweepSynth();
+          if (bgBloomGlow) {
+            rampColors = <Color>[
+              for (final Color c in rampColors)
+                Color.fromRGBO(
+                  liftGlowColorForTest((c.value >> 16) & 0xFF),
+                  liftGlowColorForTest((c.value >> 8) & 0xFF),
+                  liftGlowColorForTest(c.value & 0xFF),
+                  (((c.value >> 24) & 0xFF) / 255.0),
+                ),
+            ];
+          }
+          debugLastGlowRampColorsForTest = rampColors;
           _drawGlowSpriteWithRamp(
             canvas: canvas,
             sprite: sprite,
@@ -2333,8 +2519,7 @@ class WordRenderer {
             // 颜色与 stops 取文字层同一套（classic 端点 / sweep 停点合成，
             // 均含「渐变赋色」过曝曲线口径）
             stops: sweepRamp?.stops ?? const <double>[0.0, 1.0],
-            textRampColors:
-                sweepRamp == null ? classicRampColors : sweepSynth(),
+            textRampColors: rampColors,
           );
         } else {
           // 精灵未就绪（字符激活早期，glowLevel≈0 几乎不可见）：
@@ -2352,6 +2537,9 @@ class WordRenderer {
             sigmaY: tvBlurSigma(rimSigma),
           );
           _glowBlurPaint.colorFilter = glowTint;
+          debugLastGlowRampColorsForTest = <Color>[
+            Color.fromRGBO(glowR, glowG, glowB, 1.0),
+          ];
           canvas.saveLayer(glowRect, _glowBlurPaint);
           painter.paint(canvas, charPos);
           canvas.restore();

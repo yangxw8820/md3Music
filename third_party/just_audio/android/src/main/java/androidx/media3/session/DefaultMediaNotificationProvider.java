@@ -343,10 +343,17 @@ public class DefaultMediaNotificationProvider implements MediaNotification.Provi
       @Nullable
       ListenableFuture<Bitmap> bitmapFuture =
           mediaSession.getBitmapLoader().loadBitmapFromMetadata(metadata);
+      // MD3Music fork v68（修「切歌时新歌名到位后旧信息回闪一次」）：作废上一份尚未
+      // 落地的位图回调必须**无条件**执行。原实现把它套在 bitmapFuture != null 里，
+      // 于是「带封面的 A 帧 → 不带封面的 B 帧」这条切歌常见路径上，A 的回调会晚些
+      // 用 A 的旧 builder 重新 build 通知并回调出去；此前的唯一缓冲是
+      // MediaNotificationManager 的 notificationSequence 守卫，那只是碰巧挡住，不是
+      // 设计保证。
+      if (pendingOnBitmapLoadedFutureCallback != null) {
+        pendingOnBitmapLoadedFutureCallback.discardIfPending();
+        pendingOnBitmapLoadedFutureCallback = null;
+      }
       if (bitmapFuture != null) {
-        if (pendingOnBitmapLoadedFutureCallback != null) {
-          pendingOnBitmapLoadedFutureCallback.discardIfPending();
-        }
         if (bitmapFuture.isDone()) {
           try {
             builder.setLargeIcon(Futures.getDone(bitmapFuture));

@@ -94,8 +94,11 @@ dependencies:
   # 诊断日志导出：纯 Dart zip 打包（无原生代码，跨平台）
   archive: ^4.0.7
   pinyin: ^3.3.0
-  # Android 液态玻璃（iOS 风格玻璃组件）外观，仅可选开启；GPL-3.0，与本项目 AGPL-3.0 兼容
-  prism_ui: 0.1.0
+  # 液态玻璃（iOS 风格玻璃组件）外观，仅可选开启；GPL-3.0，与本项目 AGPL-3.0 兼容
+  # 本地 fork：玻璃态选中态 platter 改透明（navigation_dock.dart _Lens），保持
+  # 图标/文字与抬升折射体现焦点；上游 0.1.0 无配置字段且 0.1.2 行为相同。
+  prism_ui:
+    path: third_party/prism_ui
 
 dependency_overrides:
   # 钉住 material_ui 1.7.0：1.8.0 新导出 RoundedPolygon/CornerRounding（src/shapes/），

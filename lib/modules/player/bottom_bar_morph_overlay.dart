@@ -769,10 +769,11 @@ class PlayerBarTransport extends StatelessWidget {
   }
 }
 
-/// 底栏「桌面歌词」按钮（常驻条有、胶囊无），常驻条与浮层共用。
+/// 底栏「桌面歌词」按钮，常驻条、悬浮胶囊与交叉过渡浮层共用。
 ///
-/// [opacity]/[widthFactor] 供交叉过渡浮层把它**淡出并收掉宽度**（胶囊端没有这个
-/// 按钮）。常驻条侧两个参数保持 1.0，逐像素与改动前一致。
+/// [opacity]/[widthFactor] 供交叉过渡浮层在常驻条→胶囊形变途中把它淡出并收掉宽度
+/// （浮层交棒给胶囊真身，胶囊行内已有独立的本按钮，避免叠画）。常驻条与胶囊真身
+/// 侧两个参数保持 1.0，逐像素与改动前一致。
 class PlayerBarLyricButton extends StatelessWidget {
   const PlayerBarLyricButton({
     super.key,

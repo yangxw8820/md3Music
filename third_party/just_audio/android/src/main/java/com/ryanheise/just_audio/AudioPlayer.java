@@ -2019,7 +2019,7 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
     public static void updateActiveSessionTitleArtist(
             String expectedMediaId, long generation, String title, String artist) {
         updateActiveSessionTitleArtist(expectedMediaId, generation, title, artist,
-                /* prewrite= */ false);
+                /* prewrite= */ false, null);
     }
 
     /// MD3Music fork v67：prewrite=true 的先行变体——切歌瞬间新歌 metadata 早于
@@ -2027,18 +2027,39 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
     /// 让车机/岛在切歌当场看到新歌名（此前先行总被身份校验挡掉 → 车机"很久才
     /// 切换、一直显示上一首"）。写进旧 item 的标题会在 setUrl 后由 Dart MediaItem
     /// 覆盖；解析失败时由自愈推送纠正。
+    ///
+    /// v68（修「切歌时新歌名到位后旧信息回闪一次」）：先行快照必须整份属于新歌。
+    /// v67 只改 title/artist、把上一首的 artworkData/artworkUri/albumTitle 原样继承，
+    /// 系统（通知栏/锁屏/控制中心/车机）在「取新歌播放地址」的整个窗口里拿到的都是
+    /// 「新歌名 + 旧封面/旧专辑」的混合态 —— 观感就是标题先跳到下一首、随后旧的
+    /// 封面信息又闪一次。此处同时下发新歌 artUri 并清掉继承的封面位图。
+    public static void prewriteActiveSessionTitleArtist(
+            String expectedMediaId, long generation, String title, String artist,
+            String artUri) {
+        updateActiveSessionTitleArtist(expectedMediaId, generation, title, artist,
+                /* prewrite= */ true, artUri);
+    }
+
+    /// 兼容旧口径（无封面源）：行为等同 artUri=null，仍会清掉继承的旧封面。
     public static void prewriteActiveSessionTitleArtist(
             String expectedMediaId, long generation, String title, String artist) {
-        updateActiveSessionTitleArtist(expectedMediaId, generation, title, artist,
-                /* prewrite= */ true);
+        prewriteActiveSessionTitleArtist(expectedMediaId, generation, title, artist, null);
     }
 
     private static void updateActiveSessionTitleArtist(
             String expectedMediaId, long generation, String title, String artist,
             boolean prewrite) {
+        updateActiveSessionTitleArtist(expectedMediaId, generation, title, artist,
+                prewrite, null);
+    }
+
+    private static void updateActiveSessionTitleArtist(
+            String expectedMediaId, long generation, String title, String artist,
+            boolean prewrite, String artUri) {
         AudioPlayer p = sActivePlayer;
         if (p != null) {
-            p.applySessionTitleArtist(expectedMediaId, generation, title, artist, prewrite);
+            p.applySessionTitleArtist(
+                    expectedMediaId, generation, title, artist, prewrite, artUri);
             // v43（审查 P1）：活跃播放器已存在，任何滞留 pending 都是陈旧的——清。
             sPendingMetadata = null;
         } else {
@@ -2093,13 +2114,23 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
             final String title,
             final String artist,
             final boolean prewrite) {
+        applySessionTitleArtist(expectedMediaId, generation, title, artist, prewrite, null);
+    }
+
+    private void applySessionTitleArtist(
+            final String expectedMediaId,
+            final long generation,
+            final String title,
+            final String artist,
+            final boolean prewrite,
+            final String artUri) {
         try {
             final androidx.media3.common.Player p = player;
             if (p == null) return;
             Handler handler = new Handler(p.getApplicationLooper());
             if (!registerExternalMetadataGeneration(generation)) return;
-            handler.post(() ->
-                    doApplySessionTitleArtist(expectedMediaId, generation, title, artist, prewrite));
+            handler.post(() -> doApplySessionTitleArtist(
+                    expectedMediaId, generation, title, artist, prewrite, artUri));
         } catch (Exception e) {
             Log.w("AudioFocusFork", "applySessionTitleArtist dispatch failed: " + e);
         }
@@ -2108,12 +2139,18 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
     /// 在 player 线程只更新 Title/Artist；与现有值相同则跳过，避免无谓的 MediaItem 替换事件。
     private void doApplySessionTitleArtist(
             String expectedMediaId, long generation, String title, String artist) {
-        doApplySessionTitleArtist(expectedMediaId, generation, title, artist, false);
+        doApplySessionTitleArtist(expectedMediaId, generation, title, artist, false, null);
     }
 
     private void doApplySessionTitleArtist(
             String expectedMediaId, long generation, String title, String artist,
             boolean prewrite) {
+        doApplySessionTitleArtist(expectedMediaId, generation, title, artist, prewrite, null);
+    }
+
+    private void doApplySessionTitleArtist(
+            String expectedMediaId, long generation, String title, String artist,
+            boolean prewrite, String artUri) {
         try {
             if (!isExternalMetadataGenerationCurrent(generation)) return;
             MediaItem cur = player.getCurrentMediaItem();
@@ -2128,10 +2165,51 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
             MediaMetadata m = cur.mediaMetadata;
             String curTitle = m.title != null ? m.title.toString() : null;
             String curArtist = m.artist != null ? m.artist.toString() : null;
-            if (equalsOrBothNull(curTitle, title) && equalsOrBothNull(curArtist, artist)) return;
             MediaMetadata.Builder mb = m.buildUpon();
             if (title != null && !title.isEmpty()) mb.setTitle(title);
             if (artist != null && !artist.isEmpty()) mb.setArtist(artist);
+            if (prewrite) {
+                // v68（修「切歌时新歌名到位后旧信息回闪一次」）：先行快照必须整份
+                // 属于新歌。v67 只改 title/artist，artworkData / artworkUri /
+                // albumTitle 全部继承自上一首 item —— 系统在「取新歌播放地址」的
+                // 整个窗口里显示的是「新歌名 + 旧封面/旧专辑」的混合态，观感就是
+                // 标题先跳到下一首、随后旧信息又闪一次。
+                //
+                // ⚠️ 清封面**只允许在真实换歌时做**：showNotification 每次刷新
+                // （点红心、播放态变化、定位推送…）都会走这条 prewrite，若不分场
+                // 景就清，会把当前曲已注入的封面反复抹掉（用户观感是封面随机消失，
+                // 比回闪更糟）。判据用 title/artist 是否变化——换歌时新歌名必不同。
+                boolean sameSongIdentity =
+                        equalsOrBothNull(curTitle, title)
+                                && equalsOrBothNull(curArtist, artist);
+                String targetArtUri = (artUri == null || artUri.isEmpty()) ? null : artUri;
+                boolean currentArtUriMatches =
+                        m.artworkUri != null
+                                && m.artworkUri.toString().equals(targetArtUri);
+                if (sameSongIdentity) {
+                    // 同一首：仅当「有新 uri 且当前没有该 uri」时补写，绝不清空。
+                    if (targetArtUri == null || currentArtUriMatches) {
+                        logSessionMetadataStage(
+                                "prewrite-skip-same-song", generation, expectedMediaId,
+                                title, m);
+                        return;
+                    }
+                    mb.setArtworkUri(android.net.Uri.parse(targetArtUri));
+                } else {
+                    // 真实换歌：清掉继承的旧封面位图与旧专辑；有新歌 artUri 就写上，
+                    // 让系统立刻去取新图（取不到只是空封面，不会显示成上一首的）。
+                    mb.setArtworkData(null, MediaMetadata.PICTURE_TYPE_FRONT_COVER);
+                    if (targetArtUri != null) {
+                        mb.setArtworkUri(android.net.Uri.parse(targetArtUri));
+                    } else {
+                        mb.setArtworkUri(null);
+                    }
+                    if (m.albumTitle != null) mb.setAlbumTitle(null);
+                }
+            } else if (equalsOrBothNull(curTitle, title)
+                    && equalsOrBothNull(curArtist, artist)) {
+                return;
+            }
             // MD3Music fork v66：先行的轻量 metadata 不得携带上一首的歌词键。
             // 车机（JoviInCar）读 extras 的 ucar 整段 LRC 自行滚动——若保留旧词，
             // 中间态会呈现"新歌标题 + 旧歌歌词"的错位（真机：歌词与声音不同步
@@ -2146,13 +2224,55 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
             extras.remove(UCAR_LYRICS_WHOLE);
             extras.remove(UCAR_LYRICS_STATUS);
             mb.setExtras(extras);
+            MediaMetadata committed = mb.build();
+            logSessionMetadataStage(
+                    prewrite ? "prewrite" : "title-artist",
+                    generation, expectedMediaId, title, committed);
             player.replaceMediaItem(
                     player.getCurrentMediaItemIndex(),
-                    cur.buildUpon().setMediaMetadata(mb.build()).build());
+                    cur.buildUpon().setMediaMetadata(committed).build());
         } catch (Exception e) {
             Log.w("AudioFocusFork", "doApplySessionTitleArtist failed: " + e);
         }
     }
+
+    /// MD3Music fork v68：给「兜底注入」调用方读的当前元数据代次。
+    /// 语义：返回活跃播放器目前认可的最新代次；没有活跃播放器时返回 -1（=未知）。
+    /// 调用方把它原样回传给 updateActiveSessionMetadata，就能保住代次守卫 ——
+    /// 迟到的兜底结果会被丢弃，而不是覆盖到更晚的曲目上（原先传 0 表示「不限」，
+    /// 等于把守卫关掉，是「切歌后旧封面回闪」的另一个入口）。
+    public static long currentMetadataGeneration() {
+        AudioPlayer p = sActivePlayer;
+        if (p == null) return -1L;
+        return p.latestExternalMetadataGeneration;
+    }
+
+    /// MD3Music fork v68（切歌元数据时序取证）：统一格式打一行，使一次 logcat 就能
+    /// 判定「混合态回闪」（stage=prewrite 但 hasArt=1 / album 非空）与「旧快照回闪」
+    /// （stage=transition 出现旧 title）究竟是哪一条。限次：与 stop/disableRenderer
+    /// 的取证探针同款策略，避免自动切歌刷屏。
+    private static void logSessionMetadataStage(
+            String stage, long generation, String expectedMediaId, String title,
+            MediaMetadata snapshot) {
+        if (sessionStageLogCount >= 40) return;
+        sessionStageLogCount++;
+        boolean hasArt = snapshot != null && snapshot.artworkData != null;
+        boolean hasArtUri = snapshot != null && snapshot.artworkUri != null;
+        CharSequence album = snapshot != null ? snapshot.albumTitle : null;
+        CharSequence snapshotTitle = snapshot != null ? snapshot.title : null;
+        Log.i("AudioFocusFork", "SessionMeta stage=" + stage
+                + " gen=" + generation
+                + " expectedIdHash=" + (expectedMediaId == null ? 0 : expectedMediaId.hashCode())
+                + " title=" + title
+                + " snapshotTitle=" + snapshotTitle
+                + " hasArt=" + hasArt
+                + " hasArtUri=" + hasArtUri
+                + " album=" + album);
+    }
+
+    /// 取证计数：主线程（APS 推送）与 player 线程（onMediaItemTransition）都会走到，
+    /// volatile 只保证可见性；这里不是精确计数，只做「限次」用途。
+    private static volatile int sessionStageLogCount;
 
     private static boolean equalsOrBothNull(String a, String b) {
         return a == null ? b == null : a.equals(b);
@@ -2756,6 +2876,41 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
                 newExtras.remove(FRAMEWORK_LYRICS_KEY);
             }
             MediaMetadata updated = mb.setExtras(newExtras).build();
+            // MD3Music fork（ColorOS 17 锁屏歌词协议 §7）：部分 ColorOS 上
+            // MediaMetadata.Builder(existing) 会丢 bitmap 状态——封面丢失时
+            // 锁屏岛可能不渲染 lyricInfo。检测到封面丢失时改用空 typed Builder
+            // 按类型复制字段重建（协议口径），只补回 artworkData，不联网补封面、
+            // 不用缓存封面覆盖当前歌曲。
+            if (m.artworkData != null && updated.artworkData == null) {
+                MediaMetadata.Builder restore = new MediaMetadata.Builder();
+                if (m.title != null) restore.setTitle(m.title);
+                if (m.artist != null) restore.setArtist(m.artist);
+                if (m.albumTitle != null) restore.setAlbumTitle(m.albumTitle);
+                if (m.albumArtist != null) restore.setAlbumArtist(m.albumArtist);
+                if (m.artworkUri != null) restore.setArtworkUri(m.artworkUri);
+                if (m.displayTitle != null) restore.setDisplayTitle(m.displayTitle);
+                if (m.subtitle != null) restore.setSubtitle(m.subtitle);
+                if (m.description != null) restore.setDescription(m.description);
+                if (m.genre != null) restore.setGenre(m.genre);
+                if (m.composer != null) restore.setComposer(m.composer);
+                if (m.writer != null) restore.setWriter(m.writer);
+                if (m.trackNumber != null) restore.setTrackNumber(m.trackNumber);
+                if (m.discNumber != null) restore.setDiscNumber(m.discNumber);
+                if (m.durationMs != null) restore.setDurationMs(m.durationMs);
+                if (m.mediaType != null) restore.setMediaType(m.mediaType);
+                if (writeTitle != null && !writeTitle.isEmpty()) restore.setTitle(writeTitle);
+                if (writeArtist != null && !writeArtist.isEmpty()) restore.setArtist(writeArtist);
+                restore.setExtras(newExtras);
+                restore.setArtworkData(m.artworkData, MediaMetadata.PICTURE_TYPE_FRONT_COVER);
+                updated = restore.build();
+            }
+            // 日志放在封面重建**之后**：它记录的是最终提交给 media3 的快照，
+            // 若在重建前调用，ColorOS 丢封面的场景里会打出一个 hasArt=false 的
+            // 旧值，与真正提交的内容不符（上面重建分支正是为此存在）。
+            logSessionMetadataStage(
+                    carStateChanged && !titleChanged && !lyricChanged
+                            ? "lyric-only" : "title-artist-lyric",
+                    generation, expectedMediaId, writeTitle, updated);
             player.replaceMediaItem(
                     player.getCurrentMediaItemIndex(),
                     cur.buildUpon().setMediaMetadata(updated).build());
@@ -2902,8 +3057,11 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
                     sVivoLoopMode >= 1 ? sVivoLoopMode
                     : player.getShuffleModeEnabled() ? 3
                     : player.getRepeatMode() == androidx.media3.common.Player.REPEAT_MODE_ONE ? 2 : 1);
+            MediaMetadata committedArt = mb.setExtras(loopExtras).build();
+            logSessionMetadataStage(
+                    "artwork", generation, expectedMediaId, title, committedArt);
             player.replaceMediaItem(index,
-                    cur.buildUpon().setMediaMetadata(mb.setExtras(loopExtras).build()).build());
+                    cur.buildUpon().setMediaMetadata(committedArt).build());
             Log.d("AudioFocusFork", "applySessionMetadata OK title=" + title + " art=" + (art != null)
                     + " onMainThread=" + (Thread.currentThread() == Looper.getMainLooper().getThread()));
         } catch (Exception e) {

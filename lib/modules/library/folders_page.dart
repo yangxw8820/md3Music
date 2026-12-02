@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import '../../core/layout/adaptive_navigator.dart';
 import '../../core/layout/adaptive_content_grid.dart';
 import '../../core/layout/glass_dock_raise.dart';
+import '../../core/glass/glass_mode.dart';
 import '../../core/utils/app_toast.dart';
 import '../../data/models/music_folder.dart';
 import '../../data/models/song.dart';
@@ -14,6 +15,7 @@ import '../../providers/player_provider.dart';
 import '../../widgets/app_animation.dart';
 import '../../widgets/glass/glass_controls.dart';
 import '../../widgets/glass/glass_dialog.dart';
+import '../../widgets/glass_floating_header.dart';
 import '../../widgets/song_list_item.dart';
 import '../player/secondary_mini_player.dart';
 import '../../widgets/scroll_aware_app_bar.dart';
@@ -252,11 +254,26 @@ class FolderSongsPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // 液态玻璃开关翻转时本页必须自己重建：GlassLayer 只换宿主 Scope，
+    // 缓存的页面子树不会重跑 build，否则 extendBodyBehindAppBar / 栏体透明度 /
+    // 顶部内衬会一直停在旧值（charts_page 的既有教训）。
+    return ListenableBuilder(
+      listenable: kLiquidGlassEnabled,
+      builder: (context, _) => _buildContent(context),
+    );
+  }
+
+  Widget _buildContent(BuildContext context) {
     final library = context.read<LibraryProvider>();
     final songs = library.getSongsInFolder(folder.path);
+    final bool glass = glassAppBarFloats();
 
     return Scaffold(
-      appBar: AppBar(
+      // 玻璃态 body 延伸到顶栏下：歌曲列表才能滚到栏底遮罩背后透出。
+      extendBodyBehindAppBar: glass,
+      // 五件套走 [glassAppBar]；本页顶栏没有 bottom，遮罩铺满整条栏。
+      appBar: glassAppBar(
+        context,
         leading: glassBackLeading(context),
         title: Text(
           folder.displayName,
@@ -275,60 +292,66 @@ class FolderSongsPage extends StatelessWidget {
                   ),
                 ),
               )
+            // 计数行 + 列表。玻璃态计数行必须是**浮层**：若留在 Column 里占位，
+            // 列表从它下方才开始，顶栏遮罩背后永远是空白的页面底，玻璃透不出
+            // 内容（与云盘页 / 设置页同一条教训）。
+            : glass
+            ? GlassFloatingHeader(
+                topInset: glassTopContentInset(context),
+                header: _buildCountRow(context, songs),
+                child: _buildSongList(context, songs),
+              )
             : Column(
                 children: [
-                  Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 8,
-                    ),
-                    child: Row(
-                      children: [
-                        Text(
-                          '${songs.length} 首歌曲',
-                          style: Theme.of(context).textTheme.bodyMedium
-                              ?.copyWith(
-                                color: Theme.of(
-                                  context,
-                                ).colorScheme.onSurfaceVariant,
-                              ),
-                        ),
-                        const Spacer(),
-                        AppIconButton(
-                          icon: const Icon(Icons.shuffle),
-                          tooltip: '随机播放',
-                          onPressed: () {
-                            if (_blockedByRoomOwnership(context)) return;
-                            final shuffled = List<Song>.from(songs)..shuffle();
-                            context.read<PlayerProvider>().playPlaylist(
-                              shuffled,
-                              0,
-                            );
-                          },
-                        ),
-                      ],
-                    ),
-                  ),
-                  Expanded(
-                    child: ListView.builder(
-                      itemCount: songs.length,
-                      itemBuilder: (context, index) {
-                        return SongListItem(
-                          song: songs[index],
-                          onTap: () {
-                            if (_blockedByRoomOwnership(context)) return;
-                            context.read<PlayerProvider>().playPlaylist(
-                              songs,
-                              index,
-                            );
-                          },
-                        );
-                      },
-                    ),
-                  ),
+                  _buildCountRow(context, songs),
+                  Expanded(child: _buildSongList(context, songs)),
                 ],
               ),
       ),
+    );
+  }
+
+  /// 计数行：`N 首歌曲` + 随机播放。
+  Widget _buildCountRow(BuildContext context, List<Song> songs) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      child: Row(
+        children: [
+          Text(
+            '${songs.length} 首歌曲',
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+          const Spacer(),
+          AppIconButton(
+            icon: const Icon(Icons.shuffle),
+            tooltip: '随机播放',
+            onPressed: () {
+              if (_blockedByRoomOwnership(context)) return;
+              final shuffled = List<Song>.from(songs)..shuffle();
+              context.read<PlayerProvider>().playPlaylist(shuffled, 0);
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 歌曲列表。玻璃态不写 padding：让位由 [GlassFloatingHeader] 经 MediaQuery
+  /// 注入，ListView 会消费成 `padding.top`，视口仍从 y=0 铺满。
+  Widget _buildSongList(BuildContext context, List<Song> songs) {
+    return ListView.builder(
+      itemCount: songs.length,
+      itemBuilder: (context, index) {
+        return SongListItem(
+          song: songs[index],
+          onTap: () {
+            if (_blockedByRoomOwnership(context)) return;
+            context.read<PlayerProvider>().playPlaylist(songs, index);
+          },
+        );
+      },
     );
   }
 }

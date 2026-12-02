@@ -69,7 +69,7 @@ void main() {
     }
   });
 
-  testWidgets('网页跳转：项目地址与镜像下载网站使用外部浏览器，下载后仍可访问', (tester) async {
+  testWidgets('网页跳转：项目地址与官网使用外部浏览器，下载后仍可访问', (tester) async {
     final original = UrlLauncherPlatform.instance;
     final launcher = _WebLauncher();
     UrlLauncherPlatform.instance = launcher;
@@ -86,20 +86,20 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('项目地址'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('镜像下载网站'));
+    await tester.tap(find.text('官网'));
     await tester.pumpAndSettle();
     expect(launcher.urls, [
       'https://github.com/zzyoxml/md3Music',
-      'https://git.hiwiki.org/zh-CN/repo/zzyoxml/md3music',
+      'https://md3music.ccwu.cc/',
     ]);
     expect(launcher.modes, everyElement(PreferredLaunchMode.externalApplication));
     expect(find.text('下载更新'), findsOneWidget);
     await tester.tap(find.text('下载更新'));
     await tester.pumpAndSettle();
     expect(find.text('立即更新'), findsOneWidget);
-    await tester.tap(find.text('镜像下载网站'));
+    await tester.tap(find.text('官网'));
     await tester.pumpAndSettle();
-    expect(launcher.urls.last, 'https://git.hiwiki.org/zh-CN/repo/zzyoxml/md3music');
+    expect(launcher.urls.last, 'https://md3music.ccwu.cc/');
   });
 
   for (final failed in [false, true]) {

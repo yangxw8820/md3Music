@@ -74,6 +74,14 @@ class _DiscoverPageState extends State<DiscoverPage>
       DiscoverSectionConfig.platformDefaults();
 
   bool _isLoading = true;
+  bool _windowsGlassContentReadyScheduled = false;
+  final Set<DiscoverSection> _loadingSections = {
+    DiscoverSection.personalFm,
+    DiscoverSection.daily,
+    DiscoverSection.newSongs,
+    DiscoverSection.newAlbums,
+    DiscoverSection.homeDiscover,
+  };
   String? _error;
 
   /// 四个区块「›」详情入口的 M3E 容器变换转场源。
@@ -271,7 +279,11 @@ class _DiscoverPageState extends State<DiscoverPage>
     if (kugou.hasLoadedDiscoverData && lastDate == today) {
       if (kugou.topAlbums.isEmpty) unawaited(kugou.getTopAlbum());
       if (!mounted) return;
-      setState(() => _isLoading = false);
+      setState(() {
+        _isLoading = false;
+        _loadingSections.clear();
+      });
+      _markWindowsGlassContentReadyAfterPaint();
       _maybeShowGreeting();
       return;
     }
@@ -280,25 +292,10 @@ class _DiscoverPageState extends State<DiscoverPage>
       kugou.resetDiscoverLoadedFlag();
     }
 
-    // 自动重试：首次启动时 Node.js 服务器可能尚未完全就绪
-    int retryCount = 0;
-    while (retryCount < 3) {
-      await _loadAllData();
-      if (!mounted) return;
-
-      // 任一分区有数据即可展示，其余分区自行补齐。
-      if (_hasAnySectionData) {
-        break; // 有数据了，退出重试
-      }
-
-      retryCount++;
-      if (retryCount < 3 && mounted) {
-        // _loadAllData 收尾会把 _isLoading 置 false；还要重试就把骨架撑住，
-        // 否则每轮之间骨架塌 2 秒再重现，视觉上闪烁。
-        setState(() => _isLoading = true);
-        await Future.delayed(const Duration(seconds: 2));
-      }
-    }
+    // KugouApiClient 的请求拦截器会等待当前 Rust 本地服务 ready（最多 8 秒），
+    // 再对整页所有区块盲目重拉三轮只会重复请求，并额外把空骨架撑满 4 秒。
+    // 首轮完成后交给区块展示结果，失败时由用户下拉刷新，不在页面层加固定重试等待。
+    await _loadAllData();
   }
 
   String _todayString() {
@@ -306,7 +303,7 @@ class _DiscoverPageState extends State<DiscoverPage>
     return '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
   }
 
-  /// 是否有任一发现分区数据就绪（渐进加载用）：任一就绪即退出整页转圈。
+  /// 是否有任一主要发现分区数据就绪：用于首屏问候与整页错误兜底。
   /// 刷歌推荐（首页 /home/discover）也算一块：它进页面就能拿到首屏 4 首，
   /// 没有它的话只有每日推荐慢半拍时整个刷歌区会先空着。
   bool get _hasAnySectionData {
@@ -315,6 +312,28 @@ class _DiscoverPageState extends State<DiscoverPage>
         kugou.personalFmSongs.isNotEmpty ||
         kugou.homeDiscoverSongs.isNotEmpty ||
         kugou.topAlbums.isNotEmpty;
+  }
+
+  Future<void> _trackSectionLoad(
+    DiscoverSection section,
+    Future<void> request,
+  ) {
+    return request.whenComplete(() {
+      if (!mounted || !_loadingSections.contains(section)) return;
+      setState(() => _loadingSections.remove(section));
+    });
+  }
+
+  void _markWindowsGlassContentReadyAfterPaint() {
+    if (_windowsGlassContentReadyScheduled) return;
+    _windowsGlassContentReadyScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      markWindowsGlassContentReady(
+        allInitialSectionsSettled: !_isLoading && _loadingSections.isEmpty,
+      );
+      _windowsGlassContentReadyScheduled = false;
+    });
   }
 
   Future<void> _loadAllData() async {
@@ -344,37 +363,59 @@ class _DiscoverPageState extends State<DiscoverPage>
       final savedFmStation = needsPersonalFm
           ? await PersonalFmWidgetActions.restoreStationIndex()
           : 0;
-      // 渐进加载：请求并行发起，每个分区完成后立即刷新一次。
-      // 新碟与其他区块并行加载；热门歌单/排行榜仍由搜索页按需拉取。
+      final loading = <DiscoverSection>{
+        DiscoverSection.daily,
+        DiscoverSection.homeDiscover,
+        DiscoverSection.newSongs,
+        DiscoverSection.newAlbums,
+        if (needsPersonalFm) DiscoverSection.personalFm,
+      };
+      if (mounted) {
+        setState(() {
+          _loadingSections
+            ..clear()
+            ..addAll(loading);
+        });
+      }
+
+      // 请求并行发起，各区块分别收起骨架，不让慢区块拖住已完成的区块。
       final reqs = <Future<void>>[
-        kugou.getRecommendDaily(forceRefresh: hasExistingData),
+        _trackSectionLoad(
+          DiscoverSection.daily,
+          kugou.getRecommendDaily(forceRefresh: hasExistingData),
+        ),
         // 默认档仍走无参首刷（action=login，按登录态出个性化批次）；非默认档按
         // 保存档位拉，与区块共用同一份 loadFm。列表空时才会走到这里。
         if (needsPersonalFm && savedFmStation == 0)
-          kugou.getPersonalFm(forceRefresh: true),
+          _trackSectionLoad(
+            DiscoverSection.personalFm,
+            kugou.getPersonalFm(forceRefresh: true),
+          ),
         if (needsPersonalFm && savedFmStation != 0)
-          PersonalFmWidgetActions.loadFm(kugou, kFmStations[savedFmStation]),
+          _trackSectionLoad(
+            DiscoverSection.personalFm,
+            PersonalFmWidgetActions.loadFm(kugou, kFmStations[savedFmStation]),
+          ),
         // 刷歌推荐下拉只 forceRefresh、**不重置游标**：forceRefresh 在
         // getHomeDiscover 里的含义仅仅是绕过 5 分钟 TTL，游标（已消费条数）和
         // seen（已消费 hash，持久化在 HomeDiscoverProgressStore）都原样保留。
         // 刷歌的意义就是"每次点开/下拉都是没听过的"，重置游标等于把刚刷过的那
         // 几首原样端回来，用户会反复看见同一批歌，那还不如不放这个入口。
-        kugou.getHomeDiscover(forceRefresh: hasExistingData),
-        // 新歌速递刻意不参与「首屏有没有数据」的任何判定——_hasAnySectionData、
-        // 下面的 hasAnyData、_initIfNeeded 的重试谓词都不看它。榜单挂了的话它的
-        // Selector 自己返回空占位就隐身了；把它算进闸门会让其它三区已经就绪时
-        // 整页继续转圈，还会因为它一首都没取到而把全部区块重拉三轮。
-        kugou.getNewSongs(forceRefresh: hasExistingData),
-        kugou.getTopAlbum(forceRefresh: hasExistingData),
+        _trackSectionLoad(
+          DiscoverSection.homeDiscover,
+          kugou.getHomeDiscover(forceRefresh: hasExistingData),
+        ),
+        // 新歌速递不参与「主要推荐数据是否可用」的判定。榜单为空时只收起本区块
+        // 骨架并隐身，不阻止其它区块展示，也不把它记作发现页主要数据已加载。
+        _trackSectionLoad(
+          DiscoverSection.newSongs,
+          kugou.getNewSongs(forceRefresh: hasExistingData),
+        ),
+        _trackSectionLoad(
+          DiscoverSection.newAlbums,
+          kugou.getTopAlbum(forceRefresh: hasExistingData),
+        ),
       ];
-      for (final f in reqs) {
-        unawaited(f.then((_) {
-          if (mounted) setState(() {});
-        }).catchError((Object _) {
-          // 单个分区失败不阻塞其它分区；错误由最终判定/分区自身兜底
-          if (mounted) setState(() {});
-        }));
-      }
       await Future.wait(reqs);
 
       // 只有确实加载到数据时才标记为已加载
@@ -395,7 +436,9 @@ class _DiscoverPageState extends State<DiscoverPage>
     if (mounted) {
       setState(() {
         _isLoading = false;
+        _loadingSections.clear();
       });
+      _markWindowsGlassContentReadyAfterPaint();
       _maybeShowGreeting();
     }
   }
@@ -441,9 +484,8 @@ class _DiscoverPageState extends State<DiscoverPage>
         child: Md3PullToRefresh(
         onRefresh: _loadAllData,
         // 冷启动骨架：加载期不再用整页转圈顶替区块，而是每个区块各自渲染
-        // 同构骨架（带倾斜扫光），数据到达后各自淡入替换（见 _buildXxxSection）。
-        // 渐进加载语义不变：任一分区就绪即退出 _isLoading，其余分区由各自
-        // Selector 在数据到达时补齐。
+        // 同构骨架（带倾斜扫光）；请求完成时各自收起骨架，数据到达后淡入替换。
+        // Future.wait 仍用于整页加载标记，但不再让慢区块拖住已完成区块的骨架。
         child: CustomScrollView(
           controller: _scrollController,
           slivers: [
@@ -516,7 +558,8 @@ class _DiscoverPageState extends State<DiscoverPage>
           return SliverToBoxAdapter(
             child: DiscoverSectionFadeSwap(
               title: '新碟上架',
-              loading: _isLoading && albums.isEmpty,
+              loading: _loadingSections.contains(DiscoverSection.newAlbums) &&
+                  albums.isEmpty,
               skeleton: const DiscoverAlbumGridSkeleton(),
               content: _SectionBlock(
                 title: '新碟上架',
@@ -755,7 +798,8 @@ class _DiscoverPageState extends State<DiscoverPage>
         return SliverToBoxAdapter(
           child: DiscoverSectionFadeSwap(
             title: '每日推荐',
-            loading: _isLoading && songs.isEmpty,
+            loading: _loadingSections.contains(DiscoverSection.daily) &&
+                songs.isEmpty,
             skeleton: const DiscoverSongRowsSkeleton(),
             content: songs.isEmpty
                 // 加载结束仍一首都没有：保持原隐身行为（淡出后塌成 0 高）。
@@ -816,7 +860,8 @@ class _DiscoverPageState extends State<DiscoverPage>
         return SliverToBoxAdapter(
           child: DiscoverSectionFadeSwap(
             title: '刷歌推荐',
-            loading: _isLoading && details.isEmpty,
+            loading: _loadingSections.contains(DiscoverSection.homeDiscover) &&
+                details.isEmpty,
             skeleton: const DiscoverSongRowsSkeleton(),
             content: details.isEmpty
                 // 加载结束仍一首都没有：保持原隐身行为（淡出后塌成 0 高）。
@@ -874,7 +919,8 @@ class _DiscoverPageState extends State<DiscoverPage>
         return SliverToBoxAdapter(
           child: DiscoverSectionFadeSwap(
             title: '新歌速递',
-            loading: _isLoading && details.isEmpty,
+            loading: _loadingSections.contains(DiscoverSection.newSongs) &&
+                details.isEmpty,
             skeleton: const DiscoverSongRowsSkeleton(),
             content: details.isEmpty
                 // 榜单挂了：保持原隐身行为（淡出后塌成 0 高）。

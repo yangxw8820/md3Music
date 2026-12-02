@@ -25,9 +25,16 @@ bool glassAppBarFloats() =>
 /// 这时 `MediaQuery.padding.top` 只有状态栏高度，拿不到本页 AppBar 的工具栏
 /// 高度；顶栏总高 = 状态栏（`viewPadding.top`）+ 工具栏，显式相加才不会少算
 /// 那 56dp（少算的表现就是首屏内容顶进顶栏下面）。
-double glassTopContentInset(BuildContext context) {
+///
+/// [bottomBarHeight]：`AppBar.bottom` 里那段控件的高度（页签条 / 切换条）。
+/// 不传时按「顶栏只有工具栏」算；带 bottom 的页面必须传实际高度，否则首屏
+/// 内容会压在切换条下面（玻璃态 bottom 的高度与非玻璃态不同，见
+/// `GlassSegmentBar` / `GlassTabBar.glassHeight`）。
+double glassTopContentInset(BuildContext context, {double bottomBarHeight = 0}) {
   if (!glassAppBarFloats()) return 0;
-  return MediaQuery.viewPaddingOf(context).top + kToolbarHeight;
+  return MediaQuery.viewPaddingOf(context).top +
+      kToolbarHeight +
+      (bottomBarHeight > 0 ? bottomBarHeight : 0);
 }
 
 /// 玻璃模式下内容顶部应留出的**完整**高度：顶栏总高 + 2 × [kGlassTopOverhang]。
@@ -35,8 +42,11 @@ double glassTopContentInset(BuildContext context) {
 /// [glassTopContentInset] 只到栏底，而 alpha 遮罩会越过栏底再渐隐
 /// [kGlassTopOverhang]；首行若只留到栏底，会被压在半透明渐隐区里（内容透出
 /// 变暗）。这里留两倍 overhang，给渐隐区之外再加一段呼吸，首行不会被压暗。
-double glassTopContentInsetWithMask(BuildContext context) =>
-    glassTopContentInset(context) +
+double glassTopContentInsetWithMask(
+  BuildContext context, {
+  double bottomBarHeight = 0,
+}) =>
+    glassTopContentInset(context, bottomBarHeight: bottomBarHeight) +
     (glassAppBarFloats() ? kGlassTopOverhang * 2 : 0);
 
 /// 玻璃模式下滚动内容需要让出的**底部**高度（关闭玻璃时返回 [min]）。
@@ -60,6 +70,58 @@ Widget? glassBackLeading(BuildContext context) {
   if (nav == null || !nav.canPop()) return null;
   return const AppBackButton();
 }
+
+/// 玻璃模式下的「五件套」AppBar：把每页逐字重复的四行样板收成一处。
+///
+/// 玻璃态需要同时满足四件事，缺一条都会让玻璃失真：
+/// 1. `backgroundColor: transparent` —— 否则栏体是不透明色，背后内容透不出来；
+/// 2. `scrolledUnderElevation: 0` —— M3 滚动时会给栏体加 elevation 着色，
+///    越滚越不透明；
+/// 3. `surfaceTintColor: transparent` —— 同上，tint 会在栏体上叠一层色；
+/// 4. `flexibleSpace: GlassTopMask()` —— 栏底 alpha 渐变，内容从渐隐区透出。
+///
+/// 关闭玻璃时四项全部回落为 `null`，逐像素等于改造前。
+///
+/// [maskHeight] 决定遮罩覆盖范围，**不是随便填的**：
+/// - 顶栏只有工具栏 → 不传（null），遮罩铺满整条 AppBar；
+/// - 顶栏有 `bottom`（页签条 / 切换条）→ 传 `状态栏 + kToolbarHeight`，
+///   只盖住上半区；给 null 会把切换条一起糊住，切换条就透不出下方内容
+///   （真机反馈「页签底下透不过内容」即此）。可直接用
+///   [glassAppBarMaskHeight] 求值。
+AppBar glassAppBar(
+  BuildContext context, {
+  required Widget title,
+  Widget? leading,
+  List<Widget>? actions,
+  PreferredSizeWidget? bottom,
+  double? maskHeight,
+  bool? centerTitle,
+  double? titleSpacing,
+}) {
+  final bool glass = glassAppBarFloats();
+  return AppBar(
+    leading: leading,
+    title: title,
+    actions: actions,
+    bottom: bottom,
+    centerTitle: centerTitle,
+    // 与页边距对齐的页面会传自定义 titleSpacing（如本地音乐页的分类行缩进）。
+    titleSpacing: titleSpacing,
+    // elevation 与 scrolledUnderElevation 都归零：玻璃态不能有投影边。
+    elevation: glass ? 0 : null,
+    scrolledUnderElevation: glass ? 0 : null,
+    backgroundColor: glass ? Colors.transparent : null,
+    surfaceTintColor: glass ? Colors.transparent : null,
+    flexibleSpace: glass ? GlassTopMask(height: maskHeight) : null,
+  );
+}
+
+/// 带 `bottom`（页签条 / 切换条）的顶栏，遮罩只该覆盖到这里。
+///
+/// = 状态栏 + 工具栏。把它传给 [glassAppBar] 的 `maskHeight`，切换条才不会
+/// 被遮罩糊住。
+double glassAppBarMaskHeight(BuildContext context) =>
+    MediaQuery.viewPaddingOf(context).top + kToolbarHeight;
 
 /// 通用滚动感知 AppBar。
 ///

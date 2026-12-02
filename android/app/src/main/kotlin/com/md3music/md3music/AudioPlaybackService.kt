@@ -314,8 +314,14 @@ class AudioPlaybackService : Service() {
                     if (bmp != null && !bmp.isRecycled) {
                         // 降采样到 512px 后再注入，避免大图常驻内存
                         val display = resizeCoverBitmap(bmp, 512)
+                        // v68：原先传 0L 表示「不限代次」，在代次守卫里等于永远有效
+                        // 直接放行，于是这条兜底链路的迟到结果可以覆盖到任意更晚的
+                        // 曲目上 —— 正是「切歌后旧封面回闪」的另一个入口。改为向
+                        // fork 要当前代次：同一首照常补封面，晚于换歌的结果被守卫丢弃。
                         AudioPlayer.updateActiveSessionMetadata(
-                            mediaId, 0L, title, artist, display, effective)
+                            mediaId,
+                            AudioPlayer.currentMetadataGeneration(),
+                            title, artist, display, effective)
                         // 小组件封面同样要走这条兜底路径：本方法在「服务启动被系统拒绝」
                         // 时被 MainActivity 调用，此时 updateNotification 那条主链路没跑，
                         // 小组件就拿不到封面（用户看到 2×2 只有文字、封面空白）。
@@ -2796,6 +2802,31 @@ class AudioPlaybackService : Service() {
         enqueueCoverPrefetch(applicationContext, artUrl)
     }
 
+    /// v68：把封面源规整成媒体3 位图加载器（DefaultBitmapLoader）能解析的 URI。
+    ///
+    /// 为什么必须规整：`showNotification` 的封面源有三种口径（在线 http(s)、
+    /// content://、以及**裸文件路径**——本地歌与在线已缓存歌都走 fallbackFilePath）。
+    /// 裸路径直接 `Uri.parse()` 会得到 scheme=null 的 URI，媒体3 的位图加载器只
+    /// 认 file/content/http(s)/resource，见到无 scheme 直接放弃 → 先行帧退化成
+    /// 空封面。`local://` 是本 App 私有约定，也要换成 `file://`。
+    /// 无封面源返回 null（调用方据此清掉继承的旧封面 uri，而不是留着上一首的）。
+    private fun normalizeSessionArtUri(raw: String?): String? {
+        if (raw.isNullOrEmpty()) return null
+        return try {
+            when {
+                raw.startsWith("http://") || raw.startsWith("https://") -> raw
+                raw.startsWith("content://") -> raw
+                raw.startsWith("file://") -> raw
+                raw.startsWith("local://") ->
+                    "file://" + raw.substring("local://".length)
+                else -> "file://" + raw
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "normalizeSessionArtUri 失败 raw=$raw ${e.message}")
+            null
+        }
+    }
+
     /// 根据 URI 类型加载封面 Bitmap，支持：
     /// - http(s):// → URL 下载（在线音乐）
     /// - content:// → ContentResolver 加载（MediaStore albumart）
@@ -2998,6 +3029,10 @@ class AudioPlaybackService : Service() {
 
         // 封面加载：支持 http(s):// / content:// / local:// / file:// / 文件路径
         val effectiveArtUrl = artUrl ?: fallbackFilePath
+        // v68：先行帧要写入 artworkUri，媒体3 的位图加载器只认可解析的 URI——
+        // 裸文件路径 / local:// 一律规整成 file://，否则先行帧会带着一个加载不到
+        // 的 uri，系统退化成空封面（可接受），但会把新歌封面白等一轮。
+        val prewriteArtUri = normalizeSessionArtUri(effectiveArtUrl)
 
         // 先立即进入前台（保活通知常驻，避免 startForegroundService 的 5 秒限制；
         // 不再 DETACH，防止服务被系统降级导致后台网络受限）；
@@ -3018,11 +3053,16 @@ class AudioPlaybackService : Service() {
         // v67：改走 prewrite 变体——切歌瞬间 item 还是上一首，常规严格身份校验会
         // 把新歌标题当"不匹配数据"丢弃（车机"很久才切换、一直显示上一首"的根因），
         // prewrite 仅保留 generation 守卫。
+        // v68：一并把新歌封面源下发（artUri）。v67 只写 title/artist，上一首的
+        // artworkData/artworkUri/albumTitle 被原样继承 —— 系统在「取新歌播放地址」
+        // 的整个窗口里显示「新歌名 + 旧封面/旧专辑」，观感就是标题先跳到下一首、
+        // 随后旧信息又闪一次。传了封面源，先行帧就是整份新歌快照。
         if (!isMetadataRequestCurrent(requestMediaId, requestGeneration)) {
             // 已是旧请求：连轻量首帧都不必发。
         } else {
             AudioPlayer.prewriteActiveSessionTitleArtist(
-                requestMediaId, requestGeneration, displayTitle, displayArtist)
+                requestMediaId, requestGeneration, displayTitle, displayArtist,
+                prewriteArtUri)
         }
         if (!effectiveArtUrl.isNullOrEmpty()) {
             Log.d(TAG, "触发后台封面加载 effectiveArtUrl=$effectiveArtUrl fallback=$fallbackFilePath")

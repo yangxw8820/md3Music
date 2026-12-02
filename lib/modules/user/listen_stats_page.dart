@@ -4,6 +4,7 @@ import 'package:m3e_core/m3e_core.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/build_flags.dart';
+import '../../core/glass/glass_mode.dart';
 import '../../core/layout/adaptive_navigator.dart';
 import '../../core/layout/page_layout.dart';
 import '../../core/theme/app_dimens.dart';
@@ -13,6 +14,8 @@ import '../../providers/kugou_provider.dart';
 import '../../providers/listen_stats_provider.dart';
 import '../../providers/player_provider.dart';
 import '../../services/kugou_api/kugou_models.dart';
+import '../../widgets/glass_floating_header.dart';
+import '../../widgets/scroll_aware_app_bar.dart';
 import '../../widgets/song_list_item.dart';
 import '../artist/artist_detail_page.dart';
 import '../player/secondary_mini_player.dart';
@@ -71,24 +74,61 @@ class _ListenStatsPageState extends State<ListenStatsPage> {
 
   @override
   Widget build(BuildContext context) {
+    // 液态玻璃开关翻转（含冷启动从持久化载入）时本页必须自己重建：
+    // GlassLayer 只换宿主 Scope，缓存的页面子树不会重跑 build，否则
+    // extendBodyBehindAppBar / 栏体透明度 / 顶部内衬会一直停在旧值
+    // （charts_page.dart 的同一条教训）。
+    return ListenableBuilder(
+      listenable: kLiquidGlassEnabled,
+      builder: (context, _) => _buildContent(context),
+    );
+  }
+
+  Widget _buildContent(BuildContext context) {
+    final bool glass = glassAppBarFloats();
+    // 玻璃态：数据源切换条浮在顶栏下方，内容页滚到它和顶栏背后才透得出玻璃。
+    // 非玻璃态仍是原来的「切换条占位 + Expanded 内容页」，逐像素不变。
+    final Widget content = SecondaryMiniPlayerHost(
+      child: _source == _StatsSource.cloud
+          ? _buildBody()
+          : LocalListenStatsView(topInset: glass ? _localTopInset : 0),
+    );
     return Scaffold(
-      appBar: AppBar(title: const Text('听歌统计')),
+      // body 延伸到顶栏之下：这是「顶栏背后有内容可被采样」的前提。
+      extendBodyBehindAppBar: glass,
+      // 五件套统一走 [glassAppBar]；本页顶栏没有 bottom，遮罩铺满整条栏。
+      appBar: glassAppBar(
+        context,
+        leading: glassBackLeading(context),
+        title: const Text('听歌统计'),
+      ),
       body: ContentWidth(
-        child: Column(
-          children: [
-            _buildSourceSwitch(),
-            Expanded(
-              child: SecondaryMiniPlayerHost(
-                child: _source == _StatsSource.cloud
-                    ? _buildBody()
-                    : const LocalListenStatsView(),
+        child: glass
+            // 浮切换条：与 [GlassFloatingHeader] 同一口径（切换条浮在浮顶栏
+            // 正下方，内容从它背后滚过）。本页内容是 RefreshIndicator +
+            // SingleChildScrollView（不是 ListView），无法直接套那个组件，
+            // 故手写 Stack，但**内衬走同一个 helper**，不另设估算。
+            ? GlassFloatingHeader(
+                topInset: glassTopContentInset(context),
+                header: _buildSourceSwitch(),
+                // applyChildPadding 已内建：让位通过 MediaQuery 注入，
+                // RefreshIndicator 子树里的滚动视图会自己消费。
+                child: content,
+              )
+            : Column(
+                children: [
+                  _buildSourceSwitch(),
+                  Expanded(child: content),
+                ],
               ),
-            ),
-          ],
-        ),
       ),
     );
   }
+
+  /// 本地视图的顶部让位：玻璃态取 [GlassFloatingHeader] 注入的值
+  /// （浮顶栏 + 实测切换条高度），与云端 Tab 同一口径；非玻璃态为 0。
+  double get _localTopInset =>
+      glassAppBarFloats() ? MediaQuery.paddingOf(context).top : 0;
 
   /// 数据源切换（云端账号聚合 / 本地播放记录聚合）。
   Widget _buildSourceSwitch() {
@@ -137,11 +177,29 @@ class _ListenStatsPageState extends State<ListenStatsPage> {
       }
     }
     final agg = stats.aggregate();
+    final bool glass = glassAppBarFloats();
+    // 玻璃态顶部让位由 [GlassFloatingHeader] 通过 MediaQuery.padding.top 注入
+    // （= 浮顶栏 + 实测切换条高度），这里读它而不是自己估算 —— 原先写死
+    // `AppSpacing.xxxl`（48dp）与切换条真实高度（≈52dp）对不上，首屏会被压住
+    // 一点（2026-12-01 收敛到统一组件时改掉）。
+    final double topInset = glass
+        ? MediaQuery.paddingOf(context).top
+        : AppSpacing.lg;
+    // 显式 padding 会关掉 ScrollView 对 MediaQuery 的自动补白：玻璃态底部
+    // 要把系统手势条净空 + 悬浮胶囊预留补回来（此处在宿主子树内取值）。
+    final double bottomInset = glass
+        ? AppSpacing.lg + MediaQuery.paddingOf(context).bottom
+        : AppSpacing.lg;
     return RefreshIndicator(
       onRefresh: _refreshAll,
       child: SingleChildScrollView(
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.all(AppSpacing.lg),
+        padding: EdgeInsets.fromLTRB(
+          AppSpacing.lg,
+          topInset,
+          AppSpacing.lg,
+          bottomInset,
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [

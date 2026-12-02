@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:md3music/core/glass/glass_mode.dart';
 import 'package:md3music/modules/discover/discover_skeleton.dart';
 import 'package:md3music/widgets/app_animation.dart';
 
@@ -19,13 +20,37 @@ void main() {
           ),
         ),
       ));
-      // 1500ms 一轮：每 16ms 步进推进节拍，跑满一整圈。
+      // 1000ms 一轮：每 16ms 步进推进节拍，跑满一整圈（100×16=1600ms）。
       for (var i = 0; i < 100; i++) {
         await tester.pump(const Duration(milliseconds: 16));
       }
       expect(tester.takeException(), isNull,
           reason: diagonal ? '倾斜扫光扫满一轮不应有异常' : '水平扫光不应有异常');
     }
+  });
+
+  testWidgets('液态玻璃开启时 ShimmerLoading 降频重绘且无异常', (tester) async {
+    // 玻璃宿主每帧全屏抓图 + 模糊，骨架每帧重绘会让捕获指纹失效、拖慢整帧。
+    // 开启玻璃后扫光应降频推进（约 60ms 一拍），但不能抛 stops/轴越界断言。
+    kLiquidGlassEnabled.value = true;
+    addTearDown(() => kLiquidGlassEnabled.value = false);
+    for (final diagonal in [false, true]) {
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: SizedBox(
+              width: 200,
+              child: ShimmerLoading(height: 52, diagonal: diagonal),
+            ),
+          ),
+        ),
+      ));
+      for (var i = 0; i < 100; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+    }
+    expect(tester.takeException(), isNull,
+        reason: '玻璃开启时降频扫光不应有异常');
   });
 
   testWidgets('歌曲行骨架渲染 4 行、无按钮 / 焦点语义', (tester) async {

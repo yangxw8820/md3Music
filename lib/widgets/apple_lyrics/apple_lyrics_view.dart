@@ -249,6 +249,11 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
   /// v3 优化：上次重绘时的关键动画值，用于判断本帧是否需要重绘。
   /// 检测阈值 0.5px / 0.001 远低于人眼感知，无视觉差异。
   double _lastRepaintPosY = 0;
+  /// 行内滚动：上次观测到的当前行 offset（>0.1px 变化触发当前行重绘）。
+  double _lastInlineScrollY = 0;
+  /// 当前行内容坐标顶 / 高度快照：供行内滚动按「实际屏幕中心」注入锚点。
+  double _currentLineTopForInline = 0;
+  double _currentLineHeightForInline = 0;
   double _lastRepaintBlurFade = 0;
   double _lastRepaintEntryBlur = -1;
   double _lastRepaintInterludeProgress = 0;
@@ -478,6 +483,24 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
   /// 滚动控制器（仅测试用：验证鼠标滚轮滚动与 5s 自动回弹）。
   @visibleForTesting
   LyricScrollController get scrollControllerForTest => _scrollController;
+
+  /// 行内滚动偏移快照（仅测试用：验证 view 把 viewport/anchor 注入 renderer
+  /// 后行内滚动偏移可读；词渲染器按行索引缓存）。
+  @visibleForTesting
+  double? inlineScrollOffsetForTest(int index) =>
+      _wordRenderers[index]?.inlineScrollY;
+
+  /// 行内滚动注入状态（仅测试用：viewportHeight / anchorY / 冻结标志）。
+  @visibleForTesting
+  List<double>? inlineScrollInjectionForTest(int index) {
+    final r = _wordRenderers[index];
+    if (r == null) return null;
+    return <double>[
+      r.viewportHeight,
+      r.currentLineAnchorY,
+      r.inlineScrollFrozen ? 1 : 0,
+    ];
+  }
 
   // P0-A：驱动源可见性门控状态。
   //
@@ -2753,10 +2776,14 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
             : mainLineHeight) +
         _transExtraHeightFor(anchorLine);
     // 与 LyricScrollController.targetYForLine 同式：锚行中心落在锚位上。
-    final double targetPosY = -(
-      anchorTop +
-      anchorHeight / 2 -
-      viewportH * LyricLayout.alignPosition
+    final double targetPosY = LyricLayout.clampTargetYToKeepLineTopVisible(
+      targetY: -(
+        anchorTop +
+        anchorHeight / 2 -
+        viewportH * LyricLayout.alignPosition
+      ),
+      lineTop: anchorTop,
+      viewportHeight: viewportH,
     );
     int l = 0, h = len;
     while (l < h) {
@@ -3018,6 +3045,8 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
           : (currentLineRawTop +
                 _interludeOffsetBefore(_currentLineIndex) +
                 _transDeltaBefore(_currentLineIndex));
+      _currentLineTopForInline = currentLineTop;
+      _currentLineHeightForInline = currentLineHeight;
       // intervalMs = 下一行 startTime - 当前行 endTime，用于动态 stiffness
       int intervalMs = 0;
       if (_currentLineIndex < _cleanedLines.length - 1) {
@@ -3169,6 +3198,8 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
       _cleanedLines.length,
       _currentLineIndex + overscan,
     );
+    // 行内滚动：本帧是否有 renderer 的偏移发生变化（纳入当前行重绘门控）。
+    bool anyInlineScrollChanged = false;
     // P1-G: 顺带聚合"是否有 renderer 仍在动画"，替代 _hasRendererAlphaChanged
     // 的二次 O(±10 行) 遍历（hasVisualChange 与收敛判断复用）。
     bool anyRendererAnimating = false;
@@ -3219,6 +3250,15 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
           activeColorValue: lineColorValue,
           gradientAccentValue: _gradientAccentValue,
         );
+        // 行内滚动：注入视口几何与用户滚动冻结状态。
+        // 行内滚动锚点按「当前行实际屏幕中心」注入：正常居中时它恒等于
+        // viewportHeight × alignPosition（零回归）；超长行被行顶保底钳制后
+        // 中心会下移，用实时中心才能让行内滚动与真实画面同口径。
+        renderer.viewportHeight = _scrollController.viewportHeight;
+        renderer.currentLineAnchorY = _currentLineTopForInline +
+            _scrollController.posY +
+            _currentLineHeightForInline / 2;
+        renderer.inlineScrollFrozen = _scrollController.isUserScrolling;
         // 用平滑时间驱动逐字动画（上浮/字内渐变），避免 positionStream 5fps 卡顿
         // isPlaying 用于冻结自驱动波浪：暂停/未就绪时波浪不推进，防止辉光持续
         // 闪烁；未就绪时 smoothPos 也冻结，重锚检测两侧输入静止，波浪不会反复重锚
@@ -3230,6 +3270,11 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
         if (!renderer.isConverged) {
           anyRendererAnimating = true;
           anyActiveRendererAnimating = true;
+        }
+        // 行内滚动偏移变化纳入当前行重绘门控（模糊层不加）。
+        if ((renderer.inlineScrollY - _lastInlineScrollY).abs() > 0.1) {
+          anyInlineScrollChanged = true;
+          _lastInlineScrollY = renderer.inlineScrollY;
         }
       } else {
         final renderer = _lineRendererFor(i);
@@ -3919,8 +3964,11 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
 
         update(_painter!);
         if (_currentPainter != null) update(_currentPainter!);
-        // 当前行层：几何变化 / 当前行动画 / 间奏点动画。
-        if (geometryChanged || anyActiveRendererAnimating || interludeAnimating) {
+        // 当前行层：几何变化 / 当前行动画 / 行内滚动 / 间奏点动画。
+        if (geometryChanged ||
+            anyActiveRendererAnimating ||
+            anyInlineScrollChanged ||
+            interludeAnimating) {
           _currentTextRepaint.fireRepaint();
         }
         // 其余行层：几何/布局变化或非当前行淡入淡出才重绘。

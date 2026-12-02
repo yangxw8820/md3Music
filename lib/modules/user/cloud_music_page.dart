@@ -5,9 +5,12 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:m3e_core/m3e_core.dart';
+import 'package:prism_ui/prism_ui.dart' as prism;
 import 'package:provider/provider.dart';
 
 import '../../core/build_flags.dart';
+import '../../core/glass/glass_mode.dart';
+import '../../core/glass/glass_style.dart';
 import '../../core/layout/page_layout.dart';
 import '../../core/remote/tv_sheet_focus.dart';
 import '../../core/theme/app_dimens.dart';
@@ -28,6 +31,7 @@ import '../../widgets/glass/glass_controls.dart';
 import '../../widgets/glass/glass_dialog.dart';
 import '../../widgets/glass/glass_sheet.dart';
 import '../../widgets/md3_pull_to_refresh.dart';
+import '../../widgets/glass_floating_header.dart';
 import '../../widgets/song_list_item.dart';
 import '../player/secondary_mini_player.dart';
 import 'cloud_capacity_card.dart';
@@ -634,8 +638,24 @@ class _CloudMusicPageState extends State<CloudMusicPage> {
 
   @override
   Widget build(BuildContext context) {
+    // 液态玻璃开关翻转（含冷启动从持久化载入）时本页必须自己重建：
+    // GlassLayer 只换宿主 Scope，缓存的页面子树不会重跑 build，否则
+    // extendBodyBehindAppBar / 栏体透明度 / 顶部内衬会一直停在旧值
+    // （charts_page.dart 的同一条教训）。
+    return ListenableBuilder(
+      listenable: kLiquidGlassEnabled,
+      builder: (context, _) => _buildContent(context),
+    );
+  }
+
+  Widget _buildContent(BuildContext context) {
+    final bool glass = glassAppBarFloats();
     return Scaffold(
-      appBar: AppBar(
+      // 玻璃态 body 延伸到顶栏之下：这是「顶栏背后有内容可被采样」的前提。
+      extendBodyBehindAppBar: glass,
+      // 五件套统一走 [glassAppBar]；本页顶栏没有 bottom，遮罩铺满整条栏。
+      appBar: glassAppBar(
+        context,
         leading: glassBackLeading(context),
         title: Text(
           _isSelectMode ? '已选 ${_selectedIndices.length} 首' : '云盘音乐',
@@ -668,71 +688,115 @@ class _CloudMusicPageState extends State<CloudMusicPage> {
       ),
       body: ContentWidth(
         child: SecondaryMiniPlayerHost(
-        child: _isLoading
-          ? const Center(child: M3ELoadingIndicator())
-          : _error != null
+          child: _isLoading
+              ? const Center(child: M3ELoadingIndicator())
+              : _error != null
               ? _buildError()
               : _songs.isEmpty
-                  ? Md3PullToRefresh(
-                      onRefresh: () => _loadCloudSongs(showLoading: false),
-                      child: ListView(
-                        children: [_buildEmpty()]),
-                    )
-                  : Md3PullToRefresh(
-                      onRefresh: () => _loadCloudSongs(showLoading: false),
-                      child: Column(
-                        children: [
-                          if (!_isSelectMode) const CloudUploadBanner(),
-                          if (!_isSelectMode)
-                            CloudCapacityCard(
-                              usedBytes: _usedBytes,
-                              quotaBytes: _quotaBytes,
-                              songCount:
-                                  _cloudTotal > 0 ? _cloudTotal : _songs.length,
-                            ),
-                          if (!_isSelectMode) _buildHeader(),
-                          if (!_isSelectMode) _buildSearchBar(),
-                          Expanded(
-                            child: _filteredSongs.isEmpty
-                                ? _buildNoMatch()
-                                : ListView.builder(
-                                    itemCount: _filteredSongs.length,
-                                    itemBuilder: (context, index) {
-                                      final song = _filteredSongs[index];
-                                      return SongListItem(
-                                        song: song,
-                                        onTap: () {
-                                          context
-                                              .read<PlayerProvider>()
-                                              .playCloudPlaylist(
-                                                _filteredSongs,
-                                                index,
-                                              );
-                                        },
-                                        onMoreTap: _isSelectMode
-                                            ? null
-                                            : () => _showSongMoreMenu(song),
-                                        isSelectMode: _isSelectMode,
-                                        isSelected:
-                                            _selectedIndices.contains(index,
-                                    ),
-                                        onSelectToggle: () =>
-                                            _toggleSelect(index),
-                                        onLongPress: _isSelectMode
-                                            ? _toggleSelectAll
-                                            : null,
-                                      );
-                                    },
-                                  ),
-                          ),
-                          if (_isSelectMode) _buildSelectActionBar(),
-                        ],
-                  ),
-                      ),
+              ? Md3PullToRefresh(
+                  onRefresh: () => _loadCloudSongs(showLoading: false),
+                  child: ListView(
+                    // 空态没有浮层头部，首屏内容必须自己避开浮顶栏（用完整
+                    // 2× 内衬：空态图标与文案属"文字"，要离开渐隐区）。
+                    // 显式 padding 关掉了自动补白，系统净空也要补回来。
+                    padding: EdgeInsets.only(
+                      top: glass ? _glassTopInset : 0,
+                      bottom: glass
+                          ? MediaQuery.paddingOf(context).bottom
+                          : 0,
                     ),
+                    children: [_buildEmpty()],
+                  ),
+                )
+              : Md3PullToRefresh(
+                  onRefresh: () => _loadCloudSongs(showLoading: false),
+                  // 头部（上传横幅 / 容量卡 / 计数行 / 搜索框）在玻璃态**浮**在
+                  // 列表之上：占位时列表从头部下方才开始，玻璃背后永远是空白的
+                  // 页面底，内容透不出来（真机反馈「底下无法透过内容」）。
+                  // 浮层实现见 [GlassFloatingHeader]（全仓统一）。
+                  child: glass
+                      ? GlassFloatingHeader(
+                          // 内衬在**页面 context** 算好传进去：组件在 body 内读
+                          // `viewPadding.top` 会被 Scaffold 清成 0，少一整个
+                          // 状态栏高度（实测 56 而非 80）。
+                          topInset: glassTopContentInset(context),
+                          header: _buildHeaderStack(glass),
+                          child: _buildSongList(glass),
+                        )
+                      : Column(
+                          children: [
+                            _buildHeaderStack(glass),
+                            Expanded(child: _buildSongList(glass)),
+                          ],
+                        ),
+                ),
+        ),
       ),
     );
   }
+
+  /// 非玻璃态的头部 + 列表（原结构，逐像素不变）。
+  Widget _buildHeaderStack(bool glass) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (!_isSelectMode) const CloudUploadBanner(),
+        if (!_isSelectMode)
+          CloudCapacityCard(
+            usedBytes: _usedBytes,
+            quotaBytes: _quotaBytes,
+            songCount: _cloudTotal > 0 ? _cloudTotal : _songs.length,
+            onPlayAll: _songs.isEmpty
+                ? null
+                : () => context.read<PlayerProvider>().playCloudPlaylist(
+                    _songs,
+                    0,
+                  ),
+          ),
+        if (!_isSelectMode) _buildHeader(),
+        if (!_isSelectMode) _buildSearchBar(),
+      ],
+    );
+  }
+
+  /// 列表本体（玻璃态由 [GlassFloatingHeader] 盖在上方并让位）。
+  ///
+  /// 玻璃态**不写 padding**：让位由组件的 MediaQuery 注入，`ListView` 会自动
+  /// 消费成 `padding.top`（视口仍从 y=0 铺满，内容才能滚到头部背后）。
+  Widget _buildSongList(bool glass) {
+    final Widget list = _filteredSongs.isEmpty
+        ? _buildNoMatch()
+        : ListView.builder(
+            itemCount: _filteredSongs.length,
+            itemBuilder: (context, index) {
+              final song = _filteredSongs[index];
+              return SongListItem(
+                song: song,
+                onTap: () {
+                  context.read<PlayerProvider>().playCloudPlaylist(
+                    _filteredSongs,
+                    index,
+                  );
+                },
+                onMoreTap: _isSelectMode ? null : () => _showSongMoreMenu(song),
+                isSelectMode: _isSelectMode,
+                isSelected: _selectedIndices.contains(index),
+                onSelectToggle: () => _toggleSelect(index),
+                onLongPress: _isSelectMode ? _toggleSelectAll : null,
+              );
+            },
+          );
+    return Column(
+      children: [
+        Expanded(child: list),
+        if (_isSelectMode) _buildSelectActionBar(),
+      ],
+    );
+  }
+
+  /// 非浮层场景（空态 / 错误态）的顶部内衬：玻璃态要避开浮顶栏，否则首屏
+  /// 内容躲在顶栏背后。这里用完整 2×（那是空态图标/文案，属"文字"）。
+  double get _glassTopInset => glassTopContentInsetWithMask(context);
 
   /// 进入批量删除多选模式。
   void _enterSelectMode() {
@@ -895,33 +959,24 @@ class _CloudMusicPageState extends State<CloudMusicPage> {
     return (ok: false, reason: (result?['msg'] ?? '未知错误').toString());
   }
 
+  /// 计数行：只在「已加载数 < 云端总数」时渲染，说明还有多少没拉下来。
+  ///
+  /// 「播放全部」已上提到容量卡右侧的方形按钮，这行不再放任何操作。
   Widget _buildHeader() {
+    if (_cloudTotal <= _songs.length) return const SizedBox.shrink();
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg, vertical: AppSpacing.sm),
       child: Row(
         children: [
           Flexible(
             child: Text(
-              '共 ${_songs.length} 首'
-              '${_cloudTotal > _songs.length ? '（云端共 $_cloudTotal 首）' : ''}',
+              '共 ${_songs.length} 首（云端共 $_cloudTotal 首）',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                     color: Theme.of(context).colorScheme.onSurfaceVariant,
                   ),
             ),
-          ),
-          const Spacer(),
-          TextButton.icon(
-            onPressed: () {
-              if (_songs.isNotEmpty) {
-                context
-                    .read<PlayerProvider>()
-                    .playCloudPlaylist(_songs, 0);
-              }
-            },
-            icon: const Icon(Icons.play_arrow),
-            label: const Text('播放全部'),
           ),
         ],
       ),
@@ -930,46 +985,72 @@ class _CloudMusicPageState extends State<CloudMusicPage> {
 
   Widget _buildSearchBar() {
     final colorScheme = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(AppSpacing.lg, 0, AppSpacing.lg, AppSpacing.sm),
-      child: TextField(
-        controller: _searchController,
-        contextMenuBuilder: buildAppTextContextMenu,
-        decoration: InputDecoration(
-          hintText: '搜索云盘歌曲',
-          hintStyle: Theme.of(context)
-              .textTheme
-              .bodyMedium
-              ?.copyWith(color: colorScheme.onSurfaceVariant),
-          prefixIcon: Icon(
-            Icons.search,
-            size: 20,
-            color: colorScheme.onSurfaceVariant,
-          ),
-          suffixIcon: _searchQuery.isNotEmpty
-              ? IconButton(
-                  icon: Icon(
-                    Icons.clear,
-                    size: 18,
-                    color: colorScheme.onSurfaceVariant,
-                  ),
-                  onPressed: () {
-                    _searchController.clear();
-                    setState(() => _searchQuery = '');
-                  },
-                )
-              : null,
-          filled: true,
-          fillColor: colorScheme.surfaceContainerHighest,
-          border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(20),
-            borderSide: BorderSide.none,
-          ),
-          contentPadding: const EdgeInsets.symmetric(vertical: AppSpacing.none),
-          isDense: true,
+    final bool glass = kLiquidGlassSupported && kLiquidGlassEnabled.value;
+    final Widget field = TextField(
+      controller: _searchController,
+      contextMenuBuilder: buildAppTextContextMenu,
+      decoration: InputDecoration(
+        hintText: '搜索云盘歌曲',
+        hintStyle: Theme.of(context)
+            .textTheme
+            .bodyMedium
+            ?.copyWith(color: colorScheme.onSurfaceVariant),
+        prefixIcon: Icon(
+          Icons.search,
+          size: 20,
+          color: colorScheme.onSurfaceVariant,
         ),
-        onChanged: (value) => setState(() => _searchQuery = value),
+        suffixIcon: _searchQuery.isNotEmpty
+            ? IconButton(
+                icon: Icon(
+                  Icons.clear,
+                  size: 18,
+                  color: colorScheme.onSurfaceVariant,
+                ),
+                onPressed: () {
+                  _searchController.clear();
+                  setState(() => _searchQuery = '');
+                },
+              )
+            : null,
+        filled: true,
+        // 玻璃模式填充改透明：外层 LiquidGlass 成为可视层
+        // （与搜索页 / 本地音乐搜索框同口径）。
+        fillColor: glass
+            ? Colors.transparent
+            : colorScheme.surfaceContainerHighest,
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(20),
+          borderSide: BorderSide.none,
+        ),
+        contentPadding: const EdgeInsets.symmetric(vertical: AppSpacing.none),
+        isDense: true,
       ),
+      onChanged: (value) => setState(() => _searchQuery = value),
+    );
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        AppSpacing.lg,
+        0,
+        AppSpacing.lg,
+        AppSpacing.sm,
+      ),
+      child: glass
+          ? prismThemed(
+              context,
+              prism.LiquidGlass(
+                style: glassPillStyleOf(context),
+                child: Padding(
+                  // 胶囊比输入框大一圈：给按压形变留空间（同搜索页）。
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                  child: field,
+                ),
+              ),
+            )
+          : field,
     );
   }
 

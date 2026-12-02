@@ -2367,7 +2367,7 @@ class _MainLayoutState extends State<_MainLayout>
     if (!mounted) return;
     final effective = kTvBuild
         ? false
-        : (enabled || kLiquidGlassEnabled.value);
+        : (enabled || kLiquidGlassEnabledOrPending);
     if (kSecondaryPlayerEnabled.value != effective) {
       // 冷启动播种：装载写值与用户切换写的是同一个 notifier，但这不是用户动作 ——
       // 形态吸附端点、不播交棒（会诊 D3 的幻影翻转 ②；同 frame 内同步完成）。
@@ -2478,7 +2478,7 @@ class _MainLayoutState extends State<_MainLayout>
   Future<void> _loadSecondaryPlayerOnPrimary() async {
     final enabled = await SettingsRepository().getSecondaryPlayerOnPrimary();
     if (!mounted) return;
-    final effective = enabled || kLiquidGlassEnabled.value;
+    final effective = enabled || kLiquidGlassEnabledOrPending;
     if (kSecondaryPlayerOnPrimaryPages.value != effective) {
       // 同 [_loadSecondaryPlayerEnabled]：冷启动播种吸附端点，不播交棒。
       _barFormSeeding = true;

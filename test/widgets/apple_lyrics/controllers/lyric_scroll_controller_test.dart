@@ -61,6 +61,26 @@ void main() {
       controller.dispose();
     });
 
+    test('超长行：targetYForLine 钳到行顶安全上沿（正常行公式不变）', () {
+      final controller = LyricScrollController();
+      controller.setViewportSize(const Size(400, 600));
+      // 原公式：anchor=600*0.35=210；行高 h=1000 → raw=-(0+500-210)=-290，行顶=-290<24
+      // 钳制后应为 24 - lineTop = 24
+      final double h = 1000;
+      expect(
+        controller.targetYForLine(0, h),
+        closeTo(LyricLayout.tallLineSafeTopPx, 1e-9),
+      );
+      // 非首行（lineTop=3000）：钳制后 = 24 - 3000 = -2976
+      expect(
+        controller.targetYForLine(0, h, lineTop: 3000),
+        closeTo(LyricLayout.tallLineSafeTopPx - 3000, 1e-9),
+      );
+      // 正常行仍走原公式（Test 3 已覆盖，这里再锁一次零回归）
+      expect(controller.targetYForLine(1, 40), closeTo(150, 1e-9));
+      controller.dispose();
+    });
+
     test('4. setSeekingMode(true) 后弹簧参数为 stiffness=90, damping=15', () {
       final controller = LyricScrollController();
       // 初始默认为 seeking 参数

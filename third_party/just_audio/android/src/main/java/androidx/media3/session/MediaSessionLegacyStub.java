@@ -1359,6 +1359,13 @@ import org.checkerframework.checker.initialization.qual.Initialized;
     public void onMediaItemTransition(
         int seq, @Nullable MediaItem mediaItem, @Player.MediaItemTransitionReason int reason)
         throws RemoteException {
+      // MD3Music fork v68：换 item 是「旧快照回闪」最危险的时刻——上一首的位图回调
+      // 若在此刻落地，会把上一首的 title/artwork 重新写回 legacy 会话（锁屏/车机
+      // 表现为新歌名之后又闪回旧信息）。先作废，再按新 item 重新计算。
+      if (pendingBitmapLoadCallback != null) {
+        android.util.Log.i("MD3CarLyrics", "discard pending bitmap on mediaItemTransition");
+        pendingBitmapLoadCallback = null;
+      }
       // MediaMetadataCompat needs to be updated when the media ID or URI of the media item changes.
       updateMetadataIfChanged();
       if (mediaItem == null) {
@@ -1567,6 +1574,18 @@ import org.checkerframework.checker.initialization.qual.Initialized;
       lastMediaMetadata = newMediaMetadata;
       lastDurationMs = newDurationMs;
 
+      // MD3Music fork v68（修「切歌时新歌名到位后旧信息回闪一次」）：任何一次
+      // 「即将提交新 metadata」都必须先作废上一份尚未落地的位图回调。
+      // 原实现只在 bitmapFuture != null 时才清，于是「带封面的 A 帧 → 不带封面的
+      // B 帧（新 item 只有 artworkUri，本地歌连 uri 都没有）」这条路径上，A 的
+      // 回调会晚些时候用**捕获的 A 帧快照**再 setMetadata 一次——系统在 B 帧之后
+      // 又收到一份旧 metadata，观感就是旧标题/旧封面回闪一次。
+      if (pendingBitmapLoadCallback != null) {
+        android.util.Log.i("MD3CarLyrics",
+            "discard stale pending bitmap callback before commit");
+        pendingBitmapLoadCallback = null;
+      }
+
       @Nullable Bitmap artworkBitmap = null;
       ListenableFuture<Bitmap> bitmapFuture =
           sessionImpl.getBitmapLoader().loadBitmapFromMetadata(newMediaMetadata);
@@ -1576,7 +1595,6 @@ import org.checkerframework.checker.initialization.qual.Initialized;
           + " artData=" + (newMediaMetadata.artworkData != null)
           + " artUri=" + (newMediaMetadata.artworkUri != null));
       if (bitmapFuture != null) {
-        pendingBitmapLoadCallback = null;
         if (bitmapFuture.isDone()) {
           try {
             artworkBitmap = Futures.getDone(bitmapFuture);

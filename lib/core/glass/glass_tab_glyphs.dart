@@ -39,25 +39,28 @@ Glyph glassGlyphForTab(String tabId) => switch (tabId) {
 /// 与 [glassGlyphForTab] 分开：那张表按底部导航 tab id 取，这里按各页自己的
 /// 分类标签取，避免把「曲目 / 广场 / 链接导入」这类页内概念塞进主导航表。
 ///
+/// 匹配前会先砍掉文案里的计数后缀（空格之后的部分），因为「已购」页的页签
+/// 是「单曲 3 / 专辑 12」这种带计数的动态文案，整串比对会一律回落通用音符。
+///
 /// 注：`GlassTabBar` 的玻璃态就是 prism `NavigationDock`，页签即 Dock 的
 /// 条目，这里就是它的图形来源；横滑同步靠 `GlassTabBar.indexAnimation`
 /// 订阅 `TabController.animation`，与本映射无关。
 // ignore: unused_element
-Glyph glassGlyphForLabel(String label) => switch (label) {
-      '曲目' || '音乐' || '歌曲' => _library,
+Glyph glassGlyphForLabel(String label) => switch (label.split(' ').first) {
+      '曲目' || '音乐' || '歌曲' || '单曲' => _library,
       '专辑' => _charts,
       '艺术家' || '歌手' => _user,
-      '文件夹' || '选择目录' => _folder,
+      '文件夹' || '选择目录' || '本地歌曲' || '本地' => _folder,
       '收藏' || '我的收藏' => _favorites,
       '歌单' => _queue,
       '广场' => _discover,
       '我的房间' => _listenTogether,
-      '排行榜' => _charts,
+      '排行榜' || '最近一周' || '全部累计' => _charts,
+      '云端历史' || '云端' => _library,
       '视频' => _video,
       '链接导入' => _link,
       '截图导入' => _image,
       '不感兴趣' || '已屏蔽歌手' => _block,
-      '单曲' => _library,
       _ => _library,
     };
 

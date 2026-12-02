@@ -5,6 +5,8 @@ import 'package:m3e_core/m3e_core.dart';
 import '../../widgets/md3_pull_to_refresh.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/build_flags.dart';
+import '../../core/glass/glass_mode.dart';
 import '../../data/models/song.dart';
 import '../../data/repositories/history_repository.dart';
 import '../../providers/kugou_provider.dart';
@@ -14,6 +16,8 @@ import '../../services/kugou_api/kugou_models.dart';
 import '../../widgets/app_empty_state.dart';
 import '../../widgets/glass/glass_controls.dart';
 import '../../widgets/glass/glass_dialog.dart';
+import '../../widgets/glass/glass_segment_bar.dart';
+import '../../widgets/scroll_aware_app_bar.dart';
 import '../../widgets/song_list_item.dart';
 import '../player/secondary_mini_player.dart';
 
@@ -159,10 +163,18 @@ class _PlayHistoryPageState extends State<PlayHistoryPage> {
 
   @override
   Widget build(BuildContext context) {
-    // 可选扩展：筛选/变换状态变更时重建本页（默认监听空信号，无额外开销）
+    // 可选扩展：筛选/变换状态变更时重建本页（默认监听空信号，无额外开销）。
+    //
+    // 液态玻璃开关一并并入监听：`MaterialApp.builder` 的 GlassLayer 只换宿主
+    // Scope，缓存的页面子树不会重跑 build；不订阅时 `extendBodyBehindAppBar`
+    // / 栏体透明 / 顶部内衬会一直停在载入前的值，首屏内容被浮顶栏压住
+    // （charts_page.dart 的同一条教训）。
     return ListenableBuilder(
-      listenable: PlayHistoryPage.songFilterListenable ??
-          const AlwaysStoppedAnimation<Object?>(null),
+      listenable: Listenable.merge([
+        PlayHistoryPage.songFilterListenable ??
+            const AlwaysStoppedAnimation<Object?>(null),
+        kLiquidGlassEnabled,
+      ]),
       builder: (context, _) {
         // 在 builder 内计算：筛选状态变化时重新过滤（build 外计算会被闭包捕获旧值）
         final displaySongs = _displayLocalSongs;
@@ -170,83 +182,138 @@ class _PlayHistoryPageState extends State<PlayHistoryPage> {
         final allSelected =
             displaySongs.isNotEmpty &&
             _selectedIds.length == displaySongs.length;
+        final bool glass = glassAppBarFloats();
         return Scaffold(
-      appBar: AppBar(
-        leading: editingLocal
-            ? AppBackButton(onPressed: _exitEditMode)
-            : null,
-        // 显式取 titleLarge：裸 Text 会吃 appBarTheme 的 22/w400，
-        // 比其它页标题（titleLarge 22/w600）细一档。
-        title: Text(
-          editingLocal ? '已选 ${_selectedIds.length} 首' : '播放历史',
-          style: Theme.of(context).textTheme.titleLarge,
-        ),
-        bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(48),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            child: M3EToggleButtonGroup(
-              actions: const [
-                M3EToggleButtonGroupAction(label: Text('云端历史')),
-                M3EToggleButtonGroupAction(label: Text('本地歌曲')),
-              ],
+          // 玻璃态 body 延伸到顶栏之下：这是「顶栏背后有内容可被采样」的前提。
+          extendBodyBehindAppBar: glass,
+          // 五件套统一走 [glassAppBar]。本页顶栏有切换条（bottom），遮罩只能
+          // 盖到「状态栏 + 工具栏」，否则切换条被糊住、透不出下方内容。
+          appBar: glassAppBar(
+            context,
+            leading: editingLocal
+                ? AppBackButton(onPressed: _exitEditMode)
+                : glassBackLeading(context),
+            maskHeight: glassAppBarMaskHeight(context),
+            // 显式取 titleLarge：裸 Text 会吃 appBarTheme 的 22/w400，
+            // 比其它页标题（titleLarge 22/w600）细一档。
+            title: Text(
+              editingLocal ? '已选 ${_selectedIds.length} 首' : '播放历史',
+              style: Theme.of(context).textTheme.titleLarge,
+            ),
+            bottom: GlassSegmentBar(
+              labels: const ['云端历史', '本地歌曲'],
               selectedIndex: _source,
-              onSelectedIndexChanged: (index) {
-                if (index != null) _switchSource(index);
-              },
+              onSelect: _switchSource,
+              // 计数走页签角标（与本地音乐的曲目/专辑/文件夹角标同款），
+              // 不再用列表首行的「共 N 条」占位：那行会把内容压出浮顶栏。
+              badges: _segmentBadges(context),
+              materialBuilder: () => M3EToggleButtonGroup(
+                actions: const [
+                  M3EToggleButtonGroupAction(label: Text('云端历史')),
+                  M3EToggleButtonGroupAction(label: Text('本地歌曲')),
+                ],
+                selectedIndex: _source,
+                onSelectedIndexChanged: (index) {
+                  if (index != null) _switchSource(index);
+                },
+              ),
+            ),
+            actions: editingLocal
+                // 编辑模式顶栏：全选 / 删除（与播放列表页、歌单页多选顶栏一致）
+                ? [
+                    AppTextButton(
+                      onPressed: displaySongs.isEmpty
+                          ? null
+                          : () => _toggleSelectAll(displaySongs),
+                      child: Text(allSelected ? '取消全选' : '全选'),
+                    ),
+                    AppTextButton(
+                      onPressed: _selectedIds.isEmpty
+                          ? null
+                          : _confirmDeleteSelected,
+                      child: Text(
+                        '删除',
+                        style: TextStyle(
+                          color: _selectedIds.isEmpty
+                              ? Theme.of(context).disabledColor
+                              : Theme.of(context).colorScheme.error,
+                        ),
+                      ),
+                    ),
+                  ]
+                : _source == 1
+                ? [
+                    // 播放全部上提到右上角（与发现页二级页同款）：原先它住在列表
+                    // 上方那一行里，玻璃态下那行正好落在浮顶栏矩形内，内容永远滚
+                    // 不到栏后。TV 构建下仍留在列表行内（遥控焦点语义不变）。
+                    if (!kTvBuild && displaySongs.isNotEmpty)
+                      AppIconButton(
+                        icon: const Icon(Icons.play_arrow),
+                        tooltip: '播放全部',
+                        onPressed: () {
+                          context.read<PlayerProvider>().playOnlinePlaylist(
+                            displaySongs,
+                            0,
+                          );
+                        },
+                      ),
+                    // 可选扩展：宿主注入的额外操作按钮（仅本地 Tab，默认无）
+                    ...?PlayHistoryPage.extraAppBarActionsBuilder?.call(context),
+                    // 批量删除入口：进入多选编辑模式（保留「全选→删除」即清空全部）
+                    if (_localSongs.isNotEmpty)
+                      AppIconButton(
+                        icon: const Icon(Icons.edit_outlined),
+                        tooltip: '批量删除',
+                        onPressed: () => _enterEditMode(),
+                      ),
+                  ]
+                : const <Widget>[],
+          ),
+          body: ContentWidth(
+            // Builder 只为拿到宿主注入后的 MediaQuery（padding.bottom 含悬浮
+            // 播放器预留）；玻璃态列表写了显式 padding，会自动补白被关掉。
+            child: SecondaryMiniPlayerHost(
+              child: Builder(
+                builder: (context) => _source == 0
+                    ? _buildCloudBody(context)
+                    : _buildLocalBody(context, displaySongs),
+              ),
             ),
           ),
-        ),
-        actions: editingLocal
-            // 编辑模式顶栏：全选 / 删除（与播放列表页、歌单页多选顶栏一致）
-            ? [
-                AppTextButton(
-                  onPressed: displaySongs.isEmpty
-                      ? null
-                      : () => _toggleSelectAll(displaySongs),
-                  child: Text(allSelected ? '取消全选' : '全选'),
-                ),
-                AppTextButton(
-                  onPressed: _selectedIds.isEmpty
-                      ? null
-                      : _confirmDeleteSelected,
-                  child: Text(
-                    '删除',
-                    style: TextStyle(
-                      color: _selectedIds.isEmpty
-                          ? Theme.of(context).disabledColor
-                          : Theme.of(context).colorScheme.error,
-                    ),
-                  ),
-                ),
-              ]
-            : _source == 1
-            ? [
-                // 可选扩展：宿主注入的额外操作按钮（仅本地 Tab，默认无）
-                ...?PlayHistoryPage.extraAppBarActionsBuilder?.call(context),
-                // 批量删除入口：进入多选编辑模式（保留「全选→删除」即清空全部）
-                if (_localSongs.isNotEmpty)
-                  AppIconButton(
-                    icon: const Icon(Icons.edit_outlined),
-                    tooltip: '批量删除',
-                    onPressed: () => _enterEditMode(),
-                  ),
-              ]
-            : const <Widget>[],
-      ),
-      body: ContentWidth(
-            child: SecondaryMiniPlayerHost(
-              child: _source == 0 ? _buildCloudBody() : _buildLocalBody(displaySongs),
-            ),
-        ),
         );
       },
     );
   }
 
+  /// 两个页签的计数角标（玻璃态画在 Dock 图标右下角）。
+  ///
+  /// 口径与本地音乐页签一致：直接给「当前已加载的条数」，不做 999+ 之类的
+  /// 截断（本地音乐同样不截断）。任一计数为 0 时不画角标——`0` 挂在图标上
+  /// 只是噪声；云端未登录 / 本地无记录时都没有意义。
+  ///
+  /// 用 `watch` 主动建依赖：历史条数与本地列表都是异步到的，只有订阅了这
+  /// 两个 provider 才会在数据到达后重算角标。
+  Map<int, String> _segmentBadges(BuildContext context) {
+    final int cloud = context.watch<ListenStatsProvider>().historyEntries.length;
+    final int local = _localSongs.length;
+    return <int, String>{
+      if (cloud > 0) 0: '$cloud',
+      if (local > 0) 1: '$local',
+    };
+  }
+
+  /// 玻璃态列表底部内衬：显式 padding 会关掉 ScrollView 对 MediaQuery 的自动
+  /// 补白，系统手势条净空 + 悬浮播放器预留都要显式补回来。
+  ///
+  /// 必须用**宿主子树里**的 context 读（宿主把胶囊预留注入在
+  /// `padding.bottom` 上）；玻璃关闭时返回 0，调用方直接传 `null`。
+  double _glassBottomInset(BuildContext context) =>
+      glassAppBarFloats() ? MediaQuery.paddingOf(context).bottom : 0;
+
   // ---- 云端历史 Tab ----
 
-  Widget _buildCloudBody() {
+  Widget _buildCloudBody(BuildContext context) {
+    final bool glass = glassAppBarFloats();
     final loggedIn = context.watch<KugouProvider>().isLoggedIn;
     final stats = context.watch<ListenStatsProvider>();
     if (!loggedIn) return _buildCloudNotLoggedIn();
@@ -261,49 +328,65 @@ class _PlayHistoryPageState extends State<PlayHistoryPage> {
     }
     final entries = stats.historyEntries;
     if (entries.isEmpty) return _buildCloudEmpty();
-    final itemCount = entries.length + (stats.historyHasMore ? 1 : 0);
+    final Widget list = Md3PullToRefresh(
+      onRefresh: () => stats.loadHistory(force: true),
+      child: NotificationListener<ScrollNotification>(
+        onNotification: (notification) {
+          // 滚动到接近底部时预取下一页（bp 游标翻页）
+          if (notification.metrics.pixels >=
+                  notification.metrics.maxScrollExtent - 400 &&
+              stats.historyHasMore &&
+              !stats.historyLoading) {
+            // ignore: discarded_futures
+            context.read<ListenStatsProvider>().loadMoreHistory();
+          }
+          return false;
+        },
+        child: ListView.builder(
+          // 内容不满一屏时也能下拉（M3E 指示器依赖 overscroll）
+          physics: const AlwaysScrollableScrollPhysics(),
+          // 玻璃态写显式 padding 会关掉 ScrollView 对 MediaQuery 的自动补白，
+          // 所以顶部内衬与底部系统净空都要显式补；非玻璃态保持 null 原样。
+          padding: glass
+              ? EdgeInsets.only(
+                  // 状态栏 + 工具栏 + 切换条 + 2×遮罩 overhang；切换条高度取
+                  // [GlassSegmentBar.height]，与 AppBar.bottom 的 preferredSize
+                  // 同源。
+                  top: glassTopContentInsetWithMask(
+                    context,
+                    bottomBarHeight: GlassSegmentBar.height,
+                  ),
+                  bottom: _glassBottomInset(context),
+                )
+              : null,
+          // 玻璃态**不塞计数行**：条数已经挂在页签角标上（本地音乐同款口径），
+          // 首项直接是记录，列表内容能滚到浮顶栏背后。非玻璃态仍由下面的
+          // Column 保留「已加载 N 条 / 云端同步」那一行，逐像素不变。
+          itemCount: entries.length + (stats.historyHasMore ? 1 : 0),
+          itemBuilder: (context, index) {
+            if (index >= entries.length) {
+              return const Padding(
+                key: ValueKey('history-load-more'),
+                padding: EdgeInsets.symmetric(vertical: 16),
+                child: Center(
+                  child: SizedBox(
+                    width: 22,
+                    height: 22,
+                    child: M3ELoadingIndicator(),
+                  ),
+                ),
+              );
+            }
+            return _buildCloudItem(context, entries, index);
+          },
+        ),
+      ),
+    );
+    if (glass) return list;
     return Column(
       children: [
         _buildCloudHeader(entries.length, stats.historyHasMore),
-        Expanded(
-          child: Md3PullToRefresh(
-            onRefresh: () => stats.loadHistory(force: true),
-            child: NotificationListener<ScrollNotification>(
-              onNotification: (notification) {
-                // 滚动到接近底部时预取下一页（bp 游标翻页）
-                if (notification.metrics.pixels >=
-                        notification.metrics.maxScrollExtent - 400 &&
-                    stats.historyHasMore &&
-                    !stats.historyLoading) {
-                  // ignore: discarded_futures
-                  context.read<ListenStatsProvider>().loadMoreHistory();
-                }
-                return false;
-              },
-              child: ListView.builder(
-                // 内容不满一屏时也能下拉（M3E 指示器依赖 overscroll）
-                physics: const AlwaysScrollableScrollPhysics(),
-                itemCount: itemCount,
-                itemBuilder: (context, index) {
-                  if (index >= entries.length) {
-                    return const Padding(
-                      key: ValueKey('history-load-more'),
-                      padding: EdgeInsets.symmetric(vertical: 16),
-                      child: Center(
-                        child: SizedBox(
-                          width: 22,
-                          height: 22,
-                          child: M3ELoadingIndicator(),
-                        ),
-                      ),
-                    );
-                  }
-                  return _buildCloudItem(context, entries, index);
-                },
-              ),
-            ),
-          ),
-        ),
+        Expanded(child: list),
       ],
     );
   }
@@ -391,56 +474,70 @@ class _PlayHistoryPageState extends State<PlayHistoryPage> {
 
   // ---- 本地歌曲 Tab ----
 
-  Widget _buildLocalBody(List<Song> displaySongs) {
+  Widget _buildLocalBody(BuildContext context, List<Song> displaySongs) {
+    final bool glass = glassAppBarFloats();
     if (_localLoading) {
       return const Center(child: M3ELoadingIndicator());
     }
     if (displaySongs.isEmpty) return _buildLocalEmpty();
+    final Widget list = ListView.builder(
+      // 玻璃态显式 padding 会关掉自动补白，顶部内衬与底部净空都要显式补。
+      padding: glass
+          ? EdgeInsets.only(
+              // 同上方列表：内衬口径一致，切换条高度与 AppBar.bottom 同源。
+              top: glassTopContentInsetWithMask(
+                context,
+                bottomBarHeight: GlassSegmentBar.height,
+              ),
+              bottom: _glassBottomInset(context),
+            )
+          : null,
+      // 玻璃态**不塞计数行**：条数已挂在页签角标上（本地音乐同款口径）。
+      // 非玻璃态原样保留 Column(计数行, Expanded(列表))，逐像素不变。
+      itemCount: displaySongs.length,
+      itemBuilder: (context, index) {
+        final song = displaySongs[index];
+        final playCount = _localPlayCounts[song.id] ?? 0;
+        final cs = Theme.of(context).colorScheme;
+        return Row(
+          children: [
+            Expanded(
+              child: SongListItem(
+                song: song,
+                isSelectMode: _editMode,
+                isSelected: _selectedIds.contains(song.id),
+                onSelectToggle: () => _toggleSelect(song.id),
+                onLongPress: _editMode
+                    ? null
+                    : () => _enterEditMode(song.id),
+                onTap: () {
+                  context.read<PlayerProvider>().playOnlinePlaylist(
+                    displaySongs,
+                    index);
+                },
+                onMoreTap: () {},
+              ),
+            ),
+            // 本地播放次数（本地歌曲不参与云端排行，这里补齐次数信息）
+            if (!_editMode && playCount > 0)
+              Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: Text(
+                  '$playCount次',
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: cs.onSurfaceVariant.withValues(alpha: 0.7),
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+    if (glass) return list;
     return Column(
       children: [
         _buildHeader(displaySongs),
-        Expanded(
-          child: ListView.builder(
-            itemCount: displaySongs.length,
-            itemBuilder: (context, index) {
-              final song = displaySongs[index];
-              final playCount = _localPlayCounts[song.id] ?? 0;
-              final cs = Theme.of(context).colorScheme;
-              return Row(
-                children: [
-                  Expanded(
-                    child: SongListItem(
-                      song: song,
-                      isSelectMode: _editMode,
-                      isSelected: _selectedIds.contains(song.id),
-                      onSelectToggle: () => _toggleSelect(song.id),
-                      onLongPress: _editMode
-                          ? null
-                          : () => _enterEditMode(song.id),
-                      onTap: () {
-                        context.read<PlayerProvider>().playOnlinePlaylist(
-                          displaySongs,
-                          index);
-                      },
-                      onMoreTap: () {},
-                    ),
-                  ),
-                  // 本地播放次数（本地歌曲不参与云端排行，这里补齐次数信息）
-                  if (!_editMode && playCount > 0)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: Text(
-                        '$playCount次',
-                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                          color: cs.onSurfaceVariant.withValues(alpha: 0.7),
-                        ),
-                      ),
-                    ),
-                ],
-              );
-            },
-          ),
-        ),
+        Expanded(child: list),
       ],
     );
   }
@@ -475,7 +572,11 @@ class _PlayHistoryPageState extends State<PlayHistoryPage> {
             ).textTheme.bodyMedium?.copyWith(color: cs.onSurfaceVariant),
           ),
           const Spacer(),
-          if (displaySongs.isNotEmpty)
+          // 手机/桌面玻璃态下「播放全部」已上提到顶栏右上角（见 build 的
+          // actions），行内不再重复；非玻璃态与 TV 构建保持行内原样
+          // （TV 的遥控焦点语义不变）。
+          if (displaySongs.isNotEmpty &&
+              (kTvBuild || !glassAppBarFloats()))
             TextButton.icon(
               onPressed: () {
                 context.read<PlayerProvider>().playOnlinePlaylist(

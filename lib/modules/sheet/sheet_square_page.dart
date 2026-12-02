@@ -1,7 +1,6 @@
 import 'package:dpad/dpad.dart';
 import 'package:flutter/material.dart';
 import 'package:m3e_core/m3e_core.dart';
-import 'package:prism_ui/prism_ui.dart' as prism;
 
 import '../../core/build_flags.dart';
 import '../../core/glass/glass_mode.dart';
@@ -15,6 +14,7 @@ import 'song_sheet_sheet.dart';
 import '../../widgets/scroll_aware_app_bar.dart';
 import '../../widgets/glass/glass_tab_bar.dart';
 import '../../widgets/glass/glass_top_mask.dart';
+import '../../widgets/glass_floating_header.dart';
 
 /// 乐器选项（接口契约：1 吉他 / 2 尤克里里 / 3 钢琴 / 4 简谱）。
 const List<M3EDropdownItem<int>> _kInstrumentItems = [
@@ -229,19 +229,6 @@ class _SheetSquarePageState extends State<SheetSquarePage>
     if ((_lists[1] ?? const []).isNotEmpty) await _load(1);
   }
 
-  /// 玻璃态浮顶栏总高 = 状态栏 + 工具栏 + 页签条。列表顶部要让它 + 筛选栏高度，
-  /// 首屏内容才不被压住；列表 viewport 仍从 y=0 铺满，能滚到栏后被玻璃采样。
-  double get _topInset => glassAppBarFloats()
-      ? MediaQuery.viewPaddingOf(context).top +
-          kToolbarHeight +
-          prism.NavigationDock.heightOf(context) +
-          8
-      : 0;
-
-  /// 筛选栏高度：上下 8 内边距 + 约 36 字段 + 1 分隔线（见 [_buildFilterBar]）。
-  /// 用于列表顶部让位，避免首屏第一项被浮层筛选栏压住。
-  static const double _filterBarHeight = 56;
-
   Widget _buildPages(BuildContext context) {
     final pages = TabBarView(
       controller: _tabController,
@@ -298,22 +285,20 @@ class _SheetSquarePageState extends State<SheetSquarePage>
         ),
       ),
       // 玻璃态：列表铺满整个 body（从 y=0 起），内容才能滚到浮顶栏/页签
-      // 背后被玻璃采样；筛选栏浮在列表上方，列表顶部 padding 让出筛选栏
-      // 高度即可，绝不能给整个 body 加顶部占位——那会让内容永远进不了栏后。
-      body: Stack(
-        children: [
-          _buildPages(context),
-          // 非玻璃态筛选栏已在 Column 内正常占位，不再浮一层。
-          if (glass)
-            Positioned(
-              // 筛选栏浮在浮顶栏（状态栏 + 工具栏 + 页签条）正下方。
-              top: _topInset,
-              left: 0,
-              right: 0,
-              child: _buildFilterBar(context),
-            ),
-        ],
-      ),
+      // 背后被玻璃采样；筛选栏浮在列表上方，列表让出它的**实测**高度
+      // （[GlassFloatingHeader] 负责测量与让位，不再写死常量）。
+      body: glass
+          ? GlassFloatingHeader(
+              // 本页顶栏有页签条（AppBar.bottom），内衬必须把它算进去；
+              // 且必须在**页面 context** 求值 —— body 内 viewPadding.top 是 0。
+              topInset: glassTopContentInset(
+                context,
+                bottomBarHeight: GlassTabBar.glassHeight,
+              ),
+              header: _buildFilterBar(context),
+              child: _buildPages(context),
+            )
+          : _buildPages(context),
     );
   }
 
@@ -476,9 +461,11 @@ class _SheetSquarePageState extends State<SheetSquarePage>
           child: ListView.builder(
             controller: _scrollController,
             padding: EdgeInsets.only(
-              // 玻璃态列表从 y=0 起，顶部让出「浮顶栏 + 浮筛选栏」总高；
-              // 非玻璃沿用原来的 4dp（筛选栏在 Column 中正常占位）。
-              top: glassAppBarFloats() ? 4 + _topInset + _filterBarHeight : 4,
+              // 玻璃态顶部让位由 [GlassFloatingHeader] 通过 MediaQuery 注入
+              // （浮顶栏 + 页签条 + 筛选栏实测高度），这里读它，不再写死
+              // `_topInset + _filterBarHeight`；非玻璃态筛选栏在 Column 里
+              // 正常占位，列表只需 4dp，沿用原值。
+              top: glassAppBarFloats() ? 4 + MediaQuery.paddingOf(context).top : 4,
               bottom: glassBottomContentInset(context, min: 24),
             ),
             itemCount: items.length + (loading || (_hasMore[tab] ?? false) ? 1 : 0),

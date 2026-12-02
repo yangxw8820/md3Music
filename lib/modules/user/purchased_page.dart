@@ -1,3 +1,5 @@
+import '../../core/build_flags.dart';
+import '../../core/glass/glass_mode.dart';
 import '../../core/layout/adaptive_content_grid.dart';
 import '../../core/layout/adaptive_navigator.dart';
 import '../../core/layout/glass_dock_raise.dart';
@@ -10,8 +12,11 @@ import '../../data/models/album.dart';
 import '../../data/models/song.dart';
 import '../../providers/player_provider.dart';
 import '../../services/kugou_api/kugou_api_client.dart';
+import '../../widgets/glass/glass_controls.dart';
+import '../../widgets/glass/glass_segment_bar.dart';
 import '../../widgets/m3e_pull_to_refresh_fixed.dart';
 import '../../widgets/playlist_cover_hero.dart';
+import '../../widgets/scroll_aware_app_bar.dart';
 import '../../widgets/song_list_item.dart';
 import '../album/album_detail_page.dart';
 import '../player/secondary_mini_player.dart';
@@ -162,24 +167,60 @@ class _PurchasedPageState extends State<PurchasedPage> {
 
   @override
   Widget build(BuildContext context) {
+    // 液态玻璃开关翻转（含冷启动从持久化载入）时本页必须自己重建：
+    // GlassLayer 只换宿主 Scope，缓存的页面子树不会重跑 build，否则
+    // extendBodyBehindAppBar / 栏体透明度 / 顶部内衬会一直停在旧值
+    // （charts_page.dart 的同一条教训）。
+    return ListenableBuilder(
+      listenable: kLiquidGlassEnabled,
+      builder: (context, _) => _buildContent(context),
+    );
+  }
+
+  Widget _buildContent(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final bool glass = glassAppBarFloats();
     return Scaffold(
-      appBar: AppBar(
+      // 玻璃态 body 延伸到顶栏之下：这是「顶栏背后有内容可被采样」的前提。
+      extendBodyBehindAppBar: glass,
+      // 五件套统一走 [glassAppBar]。本页顶栏有切换条（bottom），遮罩只能
+      // 盖到「状态栏 + 工具栏」，否则切换条被糊住、透不出下方内容。
+      appBar: glassAppBar(
+        context,
+        leading: glassBackLeading(context),
+        maskHeight: glassAppBarMaskHeight(context),
         title: const Text('已购'),
-        bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(48),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            child: M3EToggleButtonGroup(
-              actions: [
-                M3EToggleButtonGroupAction(label: Text('单曲 ${_songs.total}')),
-                M3EToggleButtonGroupAction(label: Text('专辑 ${_albums.total}')),
-              ],
-              selectedIndex: _currentTab,
-              onSelectedIndexChanged: (index) {
-                if (index != null) _switchTab(index);
-              },
+        actions: [
+          // 播放全部上提到右上角（与发现页二级页同款）：原先它住在列表上方
+          // 那一行里，玻璃态下那行正好落在浮顶栏矩形内，内容永远滚不到栏后。
+          // 仅单曲 Tab 有整列表播放语义，专辑 Tab 不提供。
+          if (!kTvBuild && _currentTab == _tabSongs && _songs.items.isNotEmpty)
+            AppIconButton(
+              icon: const Icon(Icons.play_arrow),
+              tooltip: '播放全部',
+              onPressed: () => _playAt(0),
             ),
+        ],
+        bottom: GlassSegmentBar(
+          // 玻璃态页签文案**不带计数**：数字走 badges 落在图标右下角（与本地
+          // 音乐的曲目/专辑/文件夹角标同款）。非玻璃态由 materialBuilder 自己
+          // 把计数拼进文案——Material 分段控件没有角标位置。
+          labels: const ['单曲', '专辑'],
+          selectedIndex: _currentTab,
+          onSelect: _switchTab,
+          badges: <int, String>{
+            if (_songs.total > 0) _tabSongs: '${_songs.total}',
+            if (_albums.total > 0) _tabAlbums: '${_albums.total}',
+          },
+          materialBuilder: () => M3EToggleButtonGroup(
+            actions: [
+              M3EToggleButtonGroupAction(label: Text('单曲 ${_songs.total}')),
+              M3EToggleButtonGroupAction(label: Text('专辑 ${_albums.total}')),
+            ],
+            selectedIndex: _currentTab,
+            onSelectedIndexChanged: (index) {
+              if (index != null) _switchTab(index);
+            },
           ),
         ),
       ),
@@ -217,53 +258,67 @@ class _PurchasedPageState extends State<PurchasedPage> {
     if (state.items.isEmpty) {
       return _buildMessage(cs, '暂无已购单曲', Icons.music_note);
     }
+    final bool glass = glassAppBarFloats();
+    final Widget list = NotificationListener<ScrollNotification>(
+      onNotification: (notification) {
+        if (notification is ScrollEndNotification &&
+            notification.metrics.maxScrollExtent > 0 &&
+            notification.metrics.pixels >=
+                notification.metrics.maxScrollExtent - 200) {
+          _loadMore<Song>(
+            _songs,
+            _fetchSongs,
+            parsePurchasedSongs,
+            'songs',
+          );
+        }
+        return false;
+      },
+      child: M3EPullToRefreshIndicator(
+        onRefresh: () => _reloadSongs(),
+        child: ListView.builder(
+          // 内容不满一屏时也能下拉（M3EPullToRefreshIndicator 依赖 overscroll）
+          physics: const AlwaysScrollableScrollPhysics(),
+          // 玻璃态顶部加内衬（显式 padding 已关掉自动补白，本来就得显式写
+          // bottom）；非玻璃态仍从栏底开始，顶部为 0，逐像素与改动前一致。
+          padding: EdgeInsets.only(
+            // 状态栏 + 工具栏 + 切换条 + 2×遮罩 overhang；切换条高度取
+            // [GlassSegmentBar.height]，与 AppBar.bottom 的 preferredSize 同源。
+            top: glass
+                ? glassTopContentInsetWithMask(
+                    context,
+                    bottomBarHeight: GlassSegmentBar.height,
+                  )
+                : 0,
+            bottom: 8 +
+                MediaQuery.paddingOf(context).bottom +
+                floatingPlayerBottomAvoidance(context),
+          ),
+          // 玻璃态**不塞计数行**：条数已挂在页签角标上（本地音乐同款口径），
+          // 首项直接是歌曲，列表内容能滚到浮顶栏背后。非玻璃态仍由下面的
+          // Column 保留「共 N 首」那一行，逐像素不变。
+          itemCount: state.items.length + (state.loadingMore ? 1 : 0),
+          itemBuilder: (context, index) {
+            if (index >= state.items.length) {
+              return const Padding(
+                padding: EdgeInsets.symmetric(vertical: 16),
+                child: Center(child: M3ELoadingIndicator()),
+              );
+            }
+            return SongListItem(
+              song: state.items[index],
+              onTap: () => _playAt(index),
+              onMoreTap: () {},
+            );
+          },
+        ),
+      ),
+    );
+    if (glass) return list;
     return Column(
       children: [
         _buildSongsHeader(cs),
-        Expanded(
-          child: NotificationListener<ScrollNotification>(
-            onNotification: (notification) {
-              if (notification is ScrollEndNotification &&
-                  notification.metrics.maxScrollExtent > 0 &&
-                  notification.metrics.pixels >=
-                      notification.metrics.maxScrollExtent - 200) {
-                _loadMore<Song>(
-                  _songs,
-                  _fetchSongs,
-                  parsePurchasedSongs,
-                  'songs',
-                );
-              }
-              return false;
-            },
-            child: M3EPullToRefreshIndicator(
-              onRefresh: () => _reloadSongs(),
-              child: ListView.builder(
-                // 内容不满一屏时也能下拉（M3EPullToRefreshIndicator 依赖 overscroll）
-                physics: const AlwaysScrollableScrollPhysics(),
-                padding: EdgeInsets.only(
-                  bottom: 8 +
-                      MediaQuery.paddingOf(context).bottom +
-                      floatingPlayerBottomAvoidance(context),
-                ),
-                itemCount: state.items.length + (state.loadingMore ? 1 : 0),
-                itemBuilder: (context, index) {
-                  if (index >= state.items.length) {
-                    return const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 16),
-                      child: Center(child: M3ELoadingIndicator()),
-                    );
-                  }
-                  return SongListItem(
-                    song: state.items[index],
-                    onTap: () => _playAt(index),
-                    onMoreTap: () {},
-                  );
-                },
-              ),
-            ),
-          ),
-        ),
+        Expanded(child: list),
       ],
     );
   }
@@ -307,7 +362,15 @@ class _PurchasedPageState extends State<PurchasedPage> {
           padding: EdgeInsets.only(
             left: 12,
             right: 12,
-            top: 12,
+            // 玻璃态顶部加内衬（列表视口仍在栏下，内容才能被玻璃采样）：
+            // 状态栏 + 工具栏 + 切换条 + 2×遮罩 overhang，同上方单曲列表口径。
+            top: 12 +
+                (glassAppBarFloats()
+                    ? glassTopContentInsetWithMask(
+                        context,
+                        bottomBarHeight: GlassSegmentBar.height,
+                      )
+                    : 0),
             bottom: 12 +
                 MediaQuery.paddingOf(context).bottom +
                 floatingPlayerBottomAvoidance(context),
@@ -344,7 +407,9 @@ class _PurchasedPageState extends State<PurchasedPage> {
             ).textTheme.bodyMedium?.copyWith(color: cs.onSurfaceVariant),
           ),
           const Spacer(),
-          if (_songs.items.isNotEmpty)
+          // 手机/桌面玻璃态下「播放全部」已上提到顶栏右上角，行内不再重复；
+          // 非玻璃态与 TV 构建保持行内原样（TV 的遥控焦点语义不变）。
+          if (_songs.items.isNotEmpty && (kTvBuild || !glassAppBarFloats()))
             TextButton.icon(
               onPressed: () => _playAt(0),
               icon: const Icon(Icons.play_arrow),

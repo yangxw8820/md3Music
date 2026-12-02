@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
@@ -10,6 +11,7 @@ import 'package:prism_ui/prism_ui.dart' as prism;
 import 'package:md3music/core/glass/glass_mode.dart';
 import 'package:md3music/core/layout/glass_wide_row.dart';
 import 'package:md3music/core/layout/responsive_layout.dart';
+import 'package:md3music/core/services/desktop_lyric_service.dart';
 import 'package:md3music/core/services/player_frame_driver.dart';
 import 'package:md3music/data/repositories/settings_repository.dart';
 import 'package:md3music/data/models/song.dart';
@@ -77,6 +79,11 @@ const Size _kPadPortrait = Size(800, 1280);
 /// - 几何：封面圆与胶囊左半圆**同心**，四周留等宽背景，不得顶穿/溢出圆角；
 /// - 收缩：滚动自动收缩只作用于**二级页面**，一级页面常驻展开态。
 void main() {
+  // 桌面歌词按钮（PlayerBarLyricButton）在 build 时会取 DesktopLyricService
+  // 单例，其构造器启动 5s 周期巡检 Timer；在根 Zone 预热，避免首个用例的
+  // FakeAsync 区收尾被判「A Timer is still pending」（同 bottom_bar_form_flight_test）。
+  Zone.root.run<void>(() => DesktopLyricService.instance);
+
   Song song(String id) => Song(
     id: id,
     title: '标题',

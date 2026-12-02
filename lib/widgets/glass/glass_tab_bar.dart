@@ -287,7 +287,12 @@ class _GlassTabBarState extends State<GlassTabBar> {
   /// 水平几何跟着 prism `_dockLayout` 同源推导，而不是拿 `barWidth / count`
   /// 近似：后者算出的 pitch 与真实图标间距两端发散（360dp / 5 项时算出 62、
   /// 实际 56.5），越靠右的页签飘得越远，单位数角标几乎完全脱离图标。
-  /// prism 侧常量改动时需同步这里的 [dockEdge]/[dockPad]/[minLensWidth]。
+  ///
+  /// **项数 < 5 时药丸不铺满整宽**：prism 给 `ConstrainedBox` 的
+  /// `destinations.length * _maxItemExtent + _barPadding * 4`（2 项 = 188），
+  /// 再在外层 `Row(mainAxisAlignment: center)` 里居中。若仍按「屏宽铺满」算，
+  /// 2 个页签的页面角标会整体左移（真机反馈「数字的位置不对」）。这里按同一条
+  /// 规则先求出药丸宽与左缘，再叠加到图标中心上。
   ///
   /// 徽章宽度随位数变化（'8' 比 '128' 窄），直接给 Positioned.left 会让锚点
   /// 跟着位数左右漂；故用定宽盒子把徽章 `Center` 住，盒子中心即稳定锚点。
@@ -295,14 +300,24 @@ class _GlassTabBarState extends State<GlassTabBar> {
     const double dockEdge = 21; // prism _edgeMargin
     const double dockPad = 4; // prism _barPadding
     const double minLensWidth = 84; // prism _minLensWidth
+    const double maxItemExtent = 86; // prism _maxItemExtent
+    const int fullWidthCount = 5; // prism _fullWidthCount
     const double badgeBox = 36.0; // 定宽锚点盒
     const double badgeCenterY = 41.5; // 徽章中心相对 Stack 顶（图标底上方 3dp）
     final int count = widget.labels.length;
     if (count == 0) return const [];
 
-    // prism 内条体跨度 = 屏宽 − 左右边距 − 内边距；图标中心 = 跨度起点 +
-    // inset + pitch × (i + 0.5)。跨度起点 = dockEdge + dockPad。
-    final double span = width - dockEdge * 2 - dockPad * 2;
+    // 药丸可用跨度 = 屏宽 − 左右死白；项数 < 5 时还被 ConstrainedBox 收紧到
+    // 「项数 × 每项上限 + 内边距」，并在这段跨度里居中。
+    final double barSpan = width - dockEdge * 2;
+    final double barWidth = count >= fullWidthCount
+        ? barSpan
+        : math.min(barSpan, count * maxItemExtent + dockPad * 4);
+    final double barLeft = dockEdge + (barSpan - barWidth) / 2;
+
+    // 药丸内部：`_dockLayout(barWidth − 2×barPadding, count)`；图标中心 =
+    // 药丸左缘 + barPadding + inset + pitch × (i + 0.5)。
+    final double span = barWidth - dockPad * 2;
     final double rawPitch = (span - dockPad * 2) / count;
     final double pitch;
     final double inset;
@@ -317,7 +332,7 @@ class _GlassTabBarState extends State<GlassTabBar> {
       pitch = (span - lens) / (count - 1);
       inset = (lens - pitch) / 2;
     }
-    final double firstCenter = dockEdge + dockPad + inset + pitch / 2;
+    final double firstCenter = barLeft + dockPad + inset + pitch / 2;
     final ColorScheme cs = Theme.of(context).colorScheme;
     return [
       for (final entry in widget.badges.entries)

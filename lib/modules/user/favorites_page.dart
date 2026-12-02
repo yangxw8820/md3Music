@@ -23,8 +23,9 @@ import '../../core/utils/app_toast.dart';
 import '../../core/utils/tab_snap_physics.dart';
 import '../../widgets/glass/glass_controls.dart';
 import '../../widgets/glass/glass_dialog.dart';
+import '../../widgets/glass/glass_sheet.dart';
 import '../../widgets/glass/glass_tab_bar.dart';
-import '../../widgets/glass/glass_top_mask.dart';
+import '../../widgets/glass_floating_header.dart';
 import '../../data/repositories/favorite_lists_cache.dart';
 import '../../data/repositories/settings_repository.dart';
 import '../../providers/favorites_provider.dart';
@@ -57,9 +58,6 @@ class _FavoritesPageState extends State<FavoritesPage>
 
   /// 页签是否随滚动收起（上滑滚走、下滑回顶再出现）。
   bool _tabsCollapsed = false;
-
-  /// 页签现在位于列表上方、不再覆盖列表，列表顶部内衬恒为 0。
-  double get _listTopInset => 0;
 
   // 歌单
   List<KugouPlaylistBrief> _playlists = [];
@@ -1119,18 +1117,12 @@ class _FavoritesPageState extends State<FavoritesPage>
       child: Scaffold(
         // 玻璃模式：body 延伸到顶栏下，页签后面的列表内容才能透出玻璃。
         extendBodyBehindAppBar: glassAppBarFloats(),
-        appBar: AppBar(
+        // 五件套统一走 [glassAppBar]。本页顶栏有页签（bottom），遮罩只能
+        // 盖到「状态栏 + 工具栏」，否则页签被糊住、透不出下方内容。
+        appBar: glassAppBar(
+          context,
           leading: glassBackLeading(context),
-          // 玻璃模式栏体透明 + 顶部 alpha 渐变遮罩（与其它 ScrollAwareAppBar
-          // 页面同款），内容滚到栏下时由遮罩渐隐透出。
-          backgroundColor: glassAppBarFloats() ? Colors.transparent : null,
-          // 遮罩只覆盖「状态栏 + 工具栏」，否则会把页签区一起糊住。
-          flexibleSpace: glassAppBarFloats()
-              ? GlassTopMask(
-                  height:
-                      MediaQuery.viewPaddingOf(context).top + kToolbarHeight,
-                )
-              : null,
+          maskHeight: glassAppBarMaskHeight(context),
           // 统一对齐规则：作为底部导航栏一级页面时左对齐，被 push 成二级页面时居中
           centerTitle: centerPageTitle(context, tabId: 'favorites'),
           title: Text(
@@ -1150,77 +1142,128 @@ class _FavoritesPageState extends State<FavoritesPage>
           ],
         ),
         body: NotificationListener<ScrollNotification>(
-          onNotification: (notification) {
-            // 只看纵向滚动：TabBarView 横滑切 tab 的 PageView 滚动要放过。
-            if (notification.metrics.axis != Axis.vertical) return false;
-            final double pixels = notification.metrics.pixels;
-            // 滞回：>120 才收起、<20 才展开，中间区不动，避免临界抖动。
-            // 只在目标态与当前态不同时 setState，禁止每帧重建。
-            if (pixels > 120 && !_tabsCollapsed) {
-              setState(() => _tabsCollapsed = true);
-            } else if (pixels < 20 && _tabsCollapsed) {
-              setState(() => _tabsCollapsed = false);
-            }
-            return false; // 继续冒泡，下拉刷新等组件仍依赖该通知
-          },
-          child: Column(
-            children: [
-              // 玻璃态 body 延伸到顶栏下，必须把「状态栏 + 工具栏」高度垫出来；
-              // 非玻璃态 body 已在 AppBar 下方，高度为 0。
-              SizedBox(
-                width: double.infinity,
-                height: glassAppBarFloats()
-                    ? MediaQuery.viewPaddingOf(context).top + kToolbarHeight
-                    : 0,
-              ),
-              // 可折叠页签：与下方 TabBarView 同走 ContentWidth，保证胶囊
-              // 与列表内容左右基线一致。收起时高度归 0，Expanded 自动长高。
-              ContentWidth(
-                child: AnimatedSize(
-                  duration: const Duration(milliseconds: 200),
-                  curve: Curves.easeInOut,
-                  clipBehavior: Clip.hardEdge,
-                  alignment: Alignment.topCenter,
-                  child: _tabsCollapsed
-                      ? const SizedBox(width: double.infinity)
-                      : SizedBox(
-                          width: double.infinity,
-                          child: _buildTabStrip(textTheme),
-                        ),
-                ),
-              ),
-              // 监听 dio 拦截器维护的全局网络状态：任意 dio 请求失败 → 显示 banner
-              ValueListenableBuilder<bool>(
-                valueListenable: KugouApiClient.networkReachable,
-                builder: (context, reachable, _) {
-                  if (reachable) return const SizedBox.shrink();
-                  return OfflineBanner(
-                    lastSyncTime: _lastSyncTime,
-                    onRetry: _retryFromBanner,
-                  );
-                },
-              ),
-              Expanded(
-                // 大屏限宽：桌面/平板把 1936px 的窗口铺满会让单行拉到 1700px，
-                // 行尾图标被甩到最右、视线横跨整屏（用户反馈「不够高级」的
-                // 主要来源之一）。与其它页面同走 ContentWidth（92% 居中，
-                // 手机端无变化），只做限宽、不改任何行结构或交互。
-                child: ContentWidth(
-                  child: TabBarView(
-                    controller: _tabController,
-                    physics: const TabSnapPhysics(),
-                    children: [
-                      _buildPlaylistsTab(),
-                      _buildAlbumsTab(),
-                      _buildArtistsTab(),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          ),
+          // 只看纵向滚动：TabBarView 横滑切 tab 的 PageView 滚动要放过。
+          onNotification: _onVerticalScroll,
+          // 玻璃态把页签/离线横幅改成**浮层头部**，列表铺满整页从它背后滚过；
+          // 非玻璃态仍是原来的「占位头部 + Expanded 列表」，逐像素不变。
+          child: glassAppBarFloats()
+              ? _buildGlassBody(textTheme)
+              : _buildMaterialBody(textTheme),
         ),
       ),
+    );
+  }
+
+  /// 上下滚动的折叠判定（滞回防抖，形状与改造前逐字一致）。
+  bool _onVerticalScroll(ScrollNotification notification) {
+    if (notification.metrics.axis != Axis.vertical) return false;
+    final double pixels = notification.metrics.pixels;
+    // 滞回：>120 才收起、<20 才展开，中间区不动，避免临界抖动。
+    // 只在目标态与当前态不同时 setState，禁止每帧重建。
+    if (pixels > 120 && !_tabsCollapsed) {
+      setState(() => _tabsCollapsed = true);
+    } else if (pixels < 20 && _tabsCollapsed) {
+      setState(() => _tabsCollapsed = false);
+    }
+    return false; // 继续冒泡，下拉刷新等组件仍依赖该通知
+  }
+
+  /// 玻璃态 body：页签条 + 离线横幅是**浮层**，列表视口铺到 y=0 从它背后滚过。
+  ///
+  /// 页签若在 `Column` 里占位，列表只能从页签下方才开始，页签胶囊背后永远是
+  /// 空白页面底 —— 玻璃读起来就是一块实色（真机反馈「页签底下无法透过内容」，
+  /// 与云盘页 / 设置页同一条教训）。让位由 [GlassFloatingHeader] 按**实测**
+  /// 头部高度经 `MediaQuery.padding.top` 注入，收起页签时自动收缩。
+  Widget _buildGlassBody(TextTheme textTheme) {
+    return ContentWidth(
+      child: GlassFloatingHeader(
+        // 内衬必须在**页面 context** 求值：Scaffold 会给 body 注入
+        // `removeTopPadding` 的 MediaQuery，body 内读 viewPadding.top 恒为 0。
+        topInset: glassTopContentInset(context),
+        header: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _buildCollapsibleTabStrip(textTheme),
+            _buildOfflineBanner(),
+          ],
+        ),
+        child: Builder(
+          builder: (inner) {
+            // 让位值来自组件写进 MediaQuery.padding.top 的「内衬 + 实测头部高」。
+            // **必须显式读**：三处列表都自带 padding（底部要叠系统净空与胶囊
+            // 避让），ScrollView 一旦收到非 null padding 就不再消费 MediaQuery。
+            final double top = MediaQuery.paddingOf(inner).top;
+            return TabBarView(
+              controller: _tabController,
+              physics: const TabSnapPhysics(),
+              children: [
+                _buildPlaylistsTab(top),
+                _buildAlbumsTab(top),
+                _buildArtistsTab(top),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  /// 非玻璃态 body：改造前的结构原样保留（顶部内衬恒 0、头部占位）。
+  Widget _buildMaterialBody(TextTheme textTheme) {
+    return Column(
+      children: [
+        // 可折叠页签：与下方 TabBarView 同走 ContentWidth，保证胶囊
+        // 与列表内容左右基线一致。收起时高度归 0，Expanded 自动长高。
+        ContentWidth(child: _buildCollapsibleTabStrip(textTheme)),
+        _buildOfflineBanner(),
+        Expanded(
+          // 大屏限宽：桌面/平板把 1936px 的窗口铺满会让单行拉到 1700px，
+          // 行尾图标被甩到最右、视线横跨整屏（用户反馈「不够高级」的
+          // 主要来源之一）。与其它页面同走 ContentWidth（92% 居中，
+          // 手机端无变化），只做限宽、不改任何行结构或交互。
+          child: ContentWidth(
+            child: TabBarView(
+              controller: _tabController,
+              physics: const TabSnapPhysics(),
+              children: [
+                _buildPlaylistsTab(0),
+                _buildAlbumsTab(0),
+                _buildArtistsTab(0),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// 可折叠页签条（收起时高度归 0，AnimatedSize 过渡）。
+  Widget _buildCollapsibleTabStrip(TextTheme textTheme) {
+    return AnimatedSize(
+      duration: const Duration(milliseconds: 200),
+      curve: Curves.easeInOut,
+      clipBehavior: Clip.hardEdge,
+      alignment: Alignment.topCenter,
+      child: _tabsCollapsed
+          ? const SizedBox(width: double.infinity)
+          : SizedBox(
+              width: double.infinity,
+              child: _buildTabStrip(textTheme),
+            ),
+    );
+  }
+
+  /// 离线横幅：监听 dio 拦截器维护的全局网络状态，任意请求失败即显示。
+  Widget _buildOfflineBanner() {
+    return ValueListenableBuilder<bool>(
+      valueListenable: KugouApiClient.networkReachable,
+      builder: (context, reachable, _) {
+        if (reachable) return const SizedBox.shrink();
+        return OfflineBanner(
+          lastSyncTime: _lastSyncTime,
+          onRetry: _retryFromBanner,
+        );
+      },
     );
   }
 
@@ -1237,7 +1280,9 @@ class _FavoritesPageState extends State<FavoritesPage>
 
   // ==================== 歌单Tab ====================
 
-  Widget _buildPlaylistsTab() {
+  /// [topInset]：列表顶部让位。玻璃态由 [GlassFloatingHeader] 注入的
+  /// 「内衬 + 实测头部高」，非玻璃态为 0（页签在列表上方占位）。
+  Widget _buildPlaylistsTab(double topInset) {
     if (_isLoadingPlaylists) {
       return const Center(child: M3ELoadingIndicator());
     }
@@ -1274,9 +1319,9 @@ class _FavoritesPageState extends State<FavoritesPage>
           // 内容不满一屏时也能下拉（M3EPullToRefreshIndicator 依赖 overscroll）
           physics: const AlwaysScrollableScrollPhysics(),
           // 底部叠加系统手势条（小横条）高度，避免末项被压住；
-          // 顶部内衬让内容能滚到页签后面（见 _listTopInset）。
+          // 顶部内衬让内容能滚到页签后面（玻璃态由浮层注入，非玻璃态为 0）。
           padding: EdgeInsets.only(
-            top: _listTopInset + AppSpacing.sm,
+            top: topInset + AppSpacing.sm,
             bottom: AppSpacing.sm +
                 MediaQuery.paddingOf(context).bottom +
                 floatingPlayerBottomAvoidance(context),
@@ -1363,12 +1408,15 @@ class _FavoritesPageState extends State<FavoritesPage>
   /// 打开分组操作底部弹层：分组头原外露的 导入/新建/排序 按钮收敛于此。
   ///
   /// 容器结构照抄 user_center_page 的「账号管理」面板（本模块弹层标准范例）。
+  /// 走 [showGlassM3EModalSheet]：玻璃开换成 prism 玻璃托盘（拖拽把手 / 玻璃
+  /// 遮罩 / 圆角 / 底部净空由该层统一承担），玻璃关逐参数回落原
+  /// `showM3EModalBottomSheet`，两态下本函数的内容结构完全一致。
   Future<void> _showPlaylistGroupActions(int group) async {
     final created = group == 1;
     final count = created
         ? _createdPlaylists.length
         : _collectedPlaylists.length;
-    await showM3EModalBottomSheet<void>(
+    await showGlassM3EModalSheet<void>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
@@ -1705,7 +1753,8 @@ class _FavoritesPageState extends State<FavoritesPage>
 
   // ==================== 专辑Tab ====================
 
-  Widget _buildAlbumsTab() {
+  /// [topInset]：列表顶部让位（玻璃态由浮层头部注入，非玻璃态为 0）。
+  Widget _buildAlbumsTab(double topInset) {
     if (_isLoadingAlbums) {
       return const Center(child: M3ELoadingIndicator());
     }
@@ -1724,9 +1773,9 @@ class _FavoritesPageState extends State<FavoritesPage>
       // 卡片类内容按实宽自适应：手机竖屏（<600）保持单列，横屏 / 平板变宽后
       // 铺成多列横向卡片（计划 ⑥）。歌曲列表不走此组件、始终单列。
       child: AdaptiveContentGrid(
-        // 顶部内衬让内容能滚到页签后面（见 _listTopInset）。
+        // 顶部内衬让内容能滚到页签后面。
         padding: EdgeInsets.only(
-          top: _listTopInset + AppSpacing.sm,
+          top: topInset + AppSpacing.sm,
           bottom: AppSpacing.sm +
               MediaQuery.paddingOf(context).bottom +
               floatingPlayerBottomAvoidance(context),
@@ -1871,7 +1920,8 @@ class _FavoritesPageState extends State<FavoritesPage>
 
   // ==================== 歌手Tab ====================
 
-  Widget _buildArtistsTab() {
+  /// [topInset]：列表顶部让位（玻璃态由浮层头部注入，非玻璃态为 0）。
+  Widget _buildArtistsTab(double topInset) {
     if (_isLoadingArtists) {
       return const Center(child: M3ELoadingIndicator());
     }
@@ -1890,9 +1940,9 @@ class _FavoritesPageState extends State<FavoritesPage>
       // 卡片类内容按实宽自适应：手机竖屏（<600）保持单列，变宽后铺成多列
       // 横向卡片（计划 ⑥）。
       child: AdaptiveContentGrid(
-        // 顶部内衬让内容能滚到页签后面（见 _listTopInset）。
+        // 顶部内衬让内容能滚到页签后面。
         padding: EdgeInsets.only(
-          top: _listTopInset + AppSpacing.sm,
+          top: topInset + AppSpacing.sm,
           bottom: AppSpacing.sm +
               MediaQuery.paddingOf(context).bottom +
               floatingPlayerBottomAvoidance(context),

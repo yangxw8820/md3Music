@@ -34,9 +34,11 @@ import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/build_flags.dart';
+import '../../core/glass/glass_mode.dart';
 import '../../core/remote/tv_scroll_region.dart';
 import '../../core/theme/app_dimens.dart';
 import '../../data/db/listen_stats_db.dart';
+import '../../widgets/scroll_aware_app_bar.dart';
 
 /// Top 榜（艺人/歌曲/专辑）展示条数：前 5。
 const int _topLimit = 5;
@@ -344,13 +346,34 @@ class _ListenWrappedPageState extends State<ListenWrappedPage> {
 
   @override
   Widget build(BuildContext context) {
+    // 液态玻璃开关翻转（含冷启动从持久化载入）时本页必须自己重建：
+    // GlassLayer 只换宿主 Scope，缓存的页面子树不会重跑 build，否则
+    // extendBodyBehindAppBar / 栏体透明度 / 顶部内衬会一直停在旧值
+    // （charts_page.dart 的同一条教训）。
+    return ListenableBuilder(
+      listenable: kLiquidGlassEnabled,
+      builder: (context, _) => _buildContent(context),
+    );
+  }
+
+  Widget _buildContent(BuildContext context) {
+    final bool glass = glassAppBarFloats();
     return Scaffold(
-      appBar: AppBar(title: const Text('年度总结')),
+      // body 延伸到顶栏之下：本页没有纵向滚动列表，但年份胶囊与故事卡
+      // 仍会从栏下透出（PageView 的横向位移不改顶部内衬）。
+      extendBodyBehindAppBar: glass,
+      // 五件套（透明栏体 / 关 elevation / 关 tint / 栏底遮罩）统一走
+      // [glassAppBar]；本页顶栏没有 bottom，遮罩铺满整条栏即可。
+      appBar: glassAppBar(
+        context,
+        leading: glassBackLeading(context),
+        title: const Text('年度总结'),
+      ),
       body: _loading
           ? const Center(child: M3ELoadingIndicator())
           : _years.isEmpty || _data == null
               ? _buildEmpty(context)
-              : _buildContent(context, _data!),
+              : _buildStory(context, _data!),
     );
   }
 
@@ -387,11 +410,22 @@ class _ListenWrappedPageState extends State<ListenWrappedPage> {
   }
 
   /// 故事卡流：年份选择胶囊 + PageView + 页码指示。
-  Widget _buildContent(BuildContext context, _YearData data) {
+  ///
+  /// 玻璃态：年份胶囊行与底部页码行各自让出浮顶栏 / 系统净空，卡片本体
+  /// （`_pageShell` 自带 16dp 外边距 + 圆角底）不参与顶栏采样 —— 本页没有
+  /// 纵向滚动列表，玻璃顶栏在这里表现为「透明栏 + 渐隐遮罩 + 玻璃返回键」。
+  Widget _buildStory(BuildContext context, _YearData data) {
+    final bool glass = glassAppBarFloats();
     final pages = _buildPages(context, data);
     return Column(
       children: [
-        _buildYearSelector(context),
+        Padding(
+          // 状态栏 + 工具栏 + 2×遮罩 overhang；本页顶栏没有 bottom 段。
+          padding: EdgeInsets.only(
+            top: glass ? glassTopContentInsetWithMask(context) : 0,
+          ),
+          child: _buildYearSelector(context),
+        ),
         Expanded(
           // TV/桌面键盘：整页单停点 + autofocus（§12.4-1，主动作 = 故事区）。
           // 触屏构建下该 Focus 无视觉、不抢手势，无副作用。
@@ -427,7 +461,13 @@ class _ListenWrappedPageState extends State<ListenWrappedPage> {
           ),
         ),
         Padding(
-          padding: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
+          // 玻璃态底部让出系统手势条净空（本页不在 SecondaryMiniPlayerHost
+          // 之下，没有胶囊预留，只补系统 inset）。
+          padding: EdgeInsets.only(
+            top: AppSpacing.sm,
+            bottom: AppSpacing.sm +
+                (glassAppBarFloats() ? MediaQuery.paddingOf(context).bottom : 0),
+          ),
           child: Text(
             '${_pageIndex + 1} / ${pages.length}',
             style: Theme.of(context).textTheme.labelMedium?.copyWith(

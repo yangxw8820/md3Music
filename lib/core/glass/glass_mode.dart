@@ -13,11 +13,15 @@ import '../layout/responsive_layout.dart';
 /// 关闭时界面与未接入玻璃前完全一致（见 `GlassLayer`）。
 final ValueNotifier<bool> kLiquidGlassEnabled = ValueNotifier<bool>(false);
 
-bool _windowsGlassStartupReady = false;
+bool _windowsGlassNativeFrameReady = false;
+bool _windowsGlassContentReady = false;
 bool? _pendingWindowsGlassEnabled;
 
-/// 更新玻璃运行态。Windows 冷启动在原生首帧提交前暂存用户偏好，避免首屏
-/// 过早创建 prism 组件；首帧信号到达后再一次性生效。
+bool get _windowsGlassStartupReady =>
+    _windowsGlassNativeFrameReady && _windowsGlassContentReady;
+
+/// 更新玻璃运行态。Windows 冷启动在原生首帧和发现页内容就绪前暂存用户偏好，
+/// 避免首屏捕获抢占首屏绘制与交互。
 void setLiquidGlassEnabled(bool enabled) {
   if (defaultTargetPlatform == TargetPlatform.windows &&
       !_windowsGlassStartupReady) {
@@ -29,13 +33,29 @@ void setLiquidGlassEnabled(bool enabled) {
   kLiquidGlassEnabled.value = enabled;
 }
 
-/// 原生 runner 已提交并解除首帧遮蔽：放行 Windows 玻璃偏好。
+/// 原生 runner 已提交并解除首帧遮蔽：记录第一道 Windows 玻璃启动门。
 void markWindowsGlassStartupReady() {
   if (defaultTargetPlatform != TargetPlatform.windows ||
-      _windowsGlassStartupReady) {
+      _windowsGlassNativeFrameReady) {
     return;
   }
-  _windowsGlassStartupReady = true;
+  _windowsGlassNativeFrameReady = true;
+  _applyPendingWindowsGlassEnabled();
+}
+
+/// 发现页的全部初始区块进入终态并完成绘制后，记录第二道 Windows 玻璃启动门。
+void markWindowsGlassContentReady({required bool allInitialSectionsSettled}) {
+  if (!allInitialSectionsSettled ||
+      defaultTargetPlatform != TargetPlatform.windows ||
+      _windowsGlassContentReady) {
+    return;
+  }
+  _windowsGlassContentReady = true;
+  _applyPendingWindowsGlassEnabled();
+}
+
+void _applyPendingWindowsGlassEnabled() {
+  if (!_windowsGlassStartupReady) return;
   final pending = _pendingWindowsGlassEnabled;
   _pendingWindowsGlassEnabled = null;
   if (pending != null && kLiquidGlassEnabled.value != pending) {
@@ -43,16 +63,27 @@ void markWindowsGlassStartupReady() {
   }
 }
 
+/// 玻璃偏好是否已开启（含 Windows 首帧提交前暂存的待生效值）。
+///
+/// 冷启动载入悬浮播放器开关时必须读这里，而不是 [kLiquidGlassEnabled.value]：
+/// Windows 上 [setLiquidGlassEnabled] 会把偏好暂存在 `_pendingWindowsGlassEnabled`，
+/// 直到原生 `firstFrameCommitted` 信号才写入 notifier。若读 notifier，玻璃开启的
+/// 那次冷启动会拿到 false，导致「玻璃强制开悬浮播放器」失效（宿主不渲染胶囊）。
+/// 其他平台不经过暂存，本 getter 恒等于 [kLiquidGlassEnabled.value]。
+bool get kLiquidGlassEnabledOrPending =>
+    kLiquidGlassEnabled.value || (_pendingWindowsGlassEnabled ?? false);
+
 @visibleForTesting
 void resetWindowsGlassStartupGateForTesting() {
-  _windowsGlassStartupReady = false;
+  _windowsGlassNativeFrameReady = false;
+  _windowsGlassContentReady = false;
   _pendingWindowsGlassEnabled = null;
   kLiquidGlassEnabled.value = false;
 }
 
 /// 当前构建/平台是否支持液态玻璃：Android 手机版与 Windows 桌面版，TV 排除。
 ///
-/// Windows 能用的前提是 [GlassLayer] 等待原生 `firstFrameCommitted` 信号再挂宿主。
+/// Windows 需等待原生 `firstFrameCommitted` 和发现页初始内容绘制完成后才挂宿主。
 /// prism 的 `LiquidGlassHost` 每帧都会同步光栅化整帧背景做采样（见 glass_layer.dart
 /// 的说明与实测数据）；Dart 的首帧回调并不代表引擎已经提交首帧，不能用它替代原生信号。
 ///

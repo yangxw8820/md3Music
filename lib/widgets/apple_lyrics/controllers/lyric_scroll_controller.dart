@@ -239,7 +239,13 @@ class LyricScrollController {
   ///   → targetY = -(0 + 20 - 210) = 190
   double targetYForLine(int lineIndex, double lineHeight, {double lineTop = -1}) {
     final double top = lineTop >= 0 ? lineTop : lineIndex * lineHeight;
-    return -(top + lineHeight / 2 - _viewportHeight * LyricLayout.alignPosition);
+    final double raw =
+        -(top + lineHeight / 2 - _viewportHeight * LyricLayout.alignPosition);
+    return LyricLayout.clampTargetYToKeepLineTopVisible(
+      targetY: raw,
+      lineTop: top,
+      viewportHeight: _viewportHeight,
+    );
   }
 
   /// 用户手动滚动（拖动）

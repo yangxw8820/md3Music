@@ -1849,6 +1849,10 @@ class _SecondaryMiniPlayerState extends State<SecondaryMiniPlayer>
               miniLineAlign: Alignment.center,
             ),
           ),
+          // 桌面歌词按钮（全平台）：与常驻条共用 [PlayerBarLyricButton]，
+          // 点击走 toggleDesktopLyricFromBar（同步通知栏状态）。悬浮胶囊此前
+          // 被排除（「常驻条有、胶囊无」），现按需求补齐，且不设平台门控。
+          const PlayerBarLyricButton(opacity: 1.0, widthFactor: 1.0),
           // 播放控制与常驻条、交叉过渡浮层共用 [PlayerBarTransport]。
           PlayerBarTransport(player: player),
         ],

@@ -179,6 +179,29 @@ void main() {
       await _pump(tester);
       expect(find.byType(GlassTabBar), findsNothing);
     });
+
+    testWidgets('搜索胶囊高度锁定（让位常量与它同源）', (tester) async {
+      kLiquidGlassEnabled.value = true;
+      await tester.pumpWidget(_host(home: const ListenTogetherPage()));
+      await _pump(tester);
+
+      // 搜索胶囊的真身：包住 TextField 的那个 LiquidGlass。
+      final capsule = find.ancestor(
+        of: find.byType(TextField),
+        matching: find.byType(prism.LiquidGlass),
+      );
+      expect(capsule, findsOneWidget);
+
+      // 胶囊实测高度 = 字段 48 + 胶囊内 4×2 = 56dp。
+      //
+      // 页面的列表顶部让位由 `_kGlassSearchRowHeight`（= 56 + 外层 6×2 = 68）
+      // 推导，与这里同源。此断言钉住 56：一旦改动了字段高度或胶囊内边距，
+      // 推导出的让位会跟着自动更新；但若有人把这个数改回写死值，就会失配。
+      final double capsuleHeight = tester.getSize(capsule).height;
+      expect(capsuleHeight, closeTo(56, 0.5),
+          reason: '搜索胶囊实测高度应为 56dp（字段 48 + 胶囊内 4×2），'
+              '实测 $capsuleHeight；改了内边距就要核对 _kGlassSearchRowHeight');
+    });
   });
 
   group('房间页玻璃适配', () {

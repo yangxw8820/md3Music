@@ -70,9 +70,19 @@ class _ListenTogetherPageState extends State<ListenTogetherPage> {
   /// 运行时翻转 / 拖动参数都能即时换型。
   bool get _glassOn => kLiquidGlassSupported && kLiquidGlassEnabled.value;
 
-  /// 玻璃搜索行高度（字段 48 + 上下留白 12），浮层定位与列表顶部内衬
-  /// 共用同一数值，避免两处口径差一截。
-  static const double _kGlassSearchRowHeight = 60;
+  /// 搜索行的几何拆分（三处都从这里取，改任一处让位自动跟上）。
+  ///
+  /// 原先写死 `_kGlassSearchRowHeight = 60`，但真实构成是
+  /// 「浮层上下留白 6+6 + 胶囊内 4+4 + 字段 48」= **68**：让位少算 8dp，
+  /// 静止时首张房间卡上沿会钻到搜索胶囊底下（2026-12-01 收敛时改掉）。
+  static const double _kSearchFieldHeight = 48;
+  static const double _kSearchCapsulePaddingY = 4;
+  static const double _kSearchRowPaddingY = 6;
+
+  /// 玻璃搜索行完整高度 = 浮层上下留白 + 胶囊 + 字段。
+  static const double _kGlassSearchRowHeight = _kSearchFieldHeight +
+      _kSearchCapsulePaddingY * 2 +
+      _kSearchRowPaddingY * 2;
 
   /// 玻璃浮顶栏 + 页签 + 搜索行之下，滚动内容顶部应让出的高度。玻璃关为 0。
   ///
@@ -350,7 +360,12 @@ class _ListenTogetherPageState extends State<ListenTogetherPage> {
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: _kSquareMaxWidth),
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
+                  padding: const EdgeInsets.fromLTRB(
+                    16,
+                    _kSearchRowPaddingY,
+                    16,
+                    _kSearchRowPaddingY,
+                  ),
                   child: _buildSearchField(),
                 ),
               ),
@@ -407,8 +422,11 @@ class _ListenTogetherPageState extends State<ListenTogetherPage> {
       prism.LiquidGlass(
         style: glassPillStyleOf(context),
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-          child: SizedBox(height: 48, child: field),
+          padding: const EdgeInsets.symmetric(
+            horizontal: 12,
+            vertical: _kSearchCapsulePaddingY,
+          ),
+          child: SizedBox(height: _kSearchFieldHeight, child: field),
         ),
       ),
     );

@@ -1266,6 +1266,161 @@ void main() {
       expect(renderer.debugTintInvalidationsForTest, 2);
     });
 
+    // ==================== 背景增透辉光提亮字本体 ====================
+
+    test('liftGlowColorForTest：朝白提升、白保持、恒在 0~255', () {
+      expect(WordRenderer.liftGlowColorForTest(0), greaterThan(0));
+      expect(WordRenderer.liftGlowColorForTest(167), greaterThan(167));
+      expect(WordRenderer.liftGlowColorForTest(255), 255);
+      for (int c = 0; c <= 255; c += 17) {
+        final int lifted = WordRenderer.liftGlowColorForTest(c);
+        expect(lifted, greaterThanOrEqualTo(c));
+        expect(lifted, lessThanOrEqualTo(255));
+      }
+    });
+
+    test('背景增透：强调辉光 ramp 比字本体更亮；渐变赋色/整行赋色不被提亮', () async {
+      // 用字长足够长的行触发强调辉光；把辉光 ramp 记录下来断言颜色口径。
+      const LyricLine glowLine = LyricLine(
+        startTime: 0,
+        duration: 8000,
+        text: '运命的华丽人生',
+        words: [
+          LyricWord(startTime: 0, duration: 1500, text: '运'),
+          LyricWord(startTime: 1500, duration: 1500, text: '命'),
+          LyricWord(startTime: 3000, duration: 1500, text: '的'),
+          LyricWord(startTime: 4500, duration: 1500, text: '华'),
+          LyricWord(startTime: 6000, duration: 1000, text: '丽'),
+          LyricWord(startTime: 7000, duration: 1000, text: '人'),
+        ],
+      );
+
+      Future<List<Color>?> rampFor(LyricFillStyle style) async {
+        await LyricPreferences.instance.setFillStyle(style);
+        await LyricPreferences.instance.setUseGlowEffect(true);
+        final WordRenderer r = WordRenderer();
+        r.emphasizeEffect = EmphasizeEffect();
+        r.setLineState(
+          isActive: true,
+          scale: LyricLayout.activeScale,
+          activeColorValue: kAccentMixed,
+          gradientAccentValue: kAccentRaw,
+        );
+        r.paintLine(makeCanvas(), ui.Offset.zero, glowLine, 24);
+        // 推进到第 1 个字激活窗口中段
+        for (int t = 0; t <= 700; t += 16) {
+          r.tick(0.016, t, isPlaying: true);
+        }
+        r.paintLine(makeCanvas(), ui.Offset.zero, glowLine, 24);
+        return r.debugLastGlowRampColorsForTest;
+      }
+
+      final List<Color>? bgRamp = await rampFor(LyricFillStyle.backgroundBloom);
+      final List<Color>? gradientRamp = await rampFor(LyricFillStyle.wordGradient);
+      expect(bgRamp, isNotNull, reason: '背景增透必须进入强调辉光分支并记录 ramp');
+      expect(bgRamp!.isNotEmpty, isTrue);
+      expect(gradientRamp, isNotNull);
+      expect(gradientRamp!.isNotEmpty, isTrue);
+
+      // 同一组输入下，背景增透的辉光 ramp 至少有某个通道比渐变赋色更亮。
+      final bool anyBrighter = <int>[16, 8, 0].any(
+        (int shift) => bgRamp
+                .map((c) => (c.toARGB32() >> shift) & 0xFF)
+                .reduce((a, b) => a > b ? a : b) >
+            gradientRamp
+                .map((c) => (c.toARGB32() >> shift) & 0xFF)
+                .reduce((a, b) => a > b ? a : b),
+      );
+      expect(anyBrighter, isTrue,
+          reason: '背景增透辉光应比渐变赋色（同输入、不提亮）更亮');
+
+      // 整行赋色没有过曝曲线：背景增透提亮逻辑不参与（gradientFill=false）。
+      final List<Color>? lineRamp = await rampFor(LyricFillStyle.lineUniform);
+      expect(lineRamp, isNotNull);
+      expect(lineRamp!.isNotEmpty, isTrue);
+    });
+
+    // ==================== 行末最后一个字也能变白 ====================
+
+    test('纯函数：前沿越过 w1 时 hB 到 1 → 该字必然纯白', () {
+      const double w1 = 80; // fontSize 50 × 1.6
+      const double lineEnd = 400; // 行末累计宽度
+      // 未外推：行末字只拿到 feather/2≈9 的余量，hB 远小于 1 → 仍是取色态
+      expect(WordRenderer.fillHueBehindForTest(lineEnd, lineEnd + 9, w1),
+          lessThan(0.2));
+      // 外推一个白化带宽后：hB 达到 1 → 255（纯白）
+      expect(WordRenderer.fillHueBehindForTest(lineEnd, lineEnd + w1, w1), 1.0);
+      expect(
+        WordRenderer.fillBloomColorForTest(0x33, 0xE0, 1.0, 0.0),
+        255,
+        reason: '行末字左右边缘都必须过曝成白',
+      );
+    });
+
+    test('行末白化余量：仅最后一字末段外推，中间字与末字前段零回归', () async {
+      await LyricPreferences.instance.setFillStyle(
+        LyricFillStyle.backgroundBloom,
+      );
+      await LyricPreferences.instance.setFillMode(LyricFillMode.sweep);
+      // unplayedOpacity 拉满保证像素级可读（同既有像素证据口径）
+      await LyricPreferences.instance.setUnplayedOpacity(1.0);
+
+      // 三字行：每字 1000ms，末字 2000~3000ms
+      const LyricLine tailLine = LyricLine(
+        startTime: 0,
+        duration: 3000,
+        text: '运命的',
+        words: [
+          LyricWord(startTime: 0, duration: 1000, text: '运'),
+          LyricWord(startTime: 1000, duration: 1000, text: '命'),
+          LyricWord(startTime: 2000, duration: 1000, text: '的'),
+        ],
+      );
+
+      renderer.setLineState(
+        isActive: true,
+        scale: LyricLayout.activeScale,
+        activeColorValue: kAccentMixed,
+        gradientAccentValue: kAccentRaw,
+      );
+      const double fs = 50;
+      const double w1 = fs * 1.6;
+
+      /// 推进到 [tMs] 后**同一帧**读取 (fillFront, sweepFront, maskX)。
+      /// 必须同帧读取：两次 paint 之间播放进度会变，跨帧相减会把
+      /// 「余量」和「扫光自身推进」混在一起。
+      ({double front, double sweep, double mask}) frameAt(int tMs) {
+        renderer.paintLine(makeCanvas(), ui.Offset.zero, tailLine, fs);
+        for (int t = 0; t <= tMs; t += 16) {
+          renderer.tick(0.016, t);
+        }
+        renderer.paintLine(makeCanvas(), ui.Offset.zero, tailLine, fs);
+        return (
+          front: renderer.debugFillFrontForTest ?? double.nan,
+          sweep: renderer.sweepFrontDebug,
+          mask: renderer.maskX,
+        );
+      }
+
+      // ① 中间字（第 2 字，进度 50%）：余量必须为 0（零回归）
+      final ({double front, double sweep, double mask}) mid = frameAt(1500);
+      expect(mid.front.isFinite, isTrue);
+      expect(mid.front - mid.sweep, closeTo(0, 1e-6),
+          reason: '非行末字不得有任何白化余量');
+
+      // ② 末字前段（进度 20%）：tailT = 0，余量仍为 0
+      final ({double front, double sweep, double mask}) early = frameAt(2200);
+      expect(early.front - early.sweep, closeTo(0, 1e-6),
+          reason: '末字进度 < 70% 时不得起步，避免颜色突跳');
+
+      // ③ 末字唱完：余量必须达到满额 w1。tick 按 16ms 步进，3000 前的最后一次
+      // 采样落在 ~2992（进度 0.992、余量 0.947w1），故推进到行末之后确认满额。
+      final ({double front, double sweep, double mask}) done = frameAt(3100);
+      expect(done.front - done.sweep, closeTo(w1, 1e-6),
+          reason: '末字唱完时前沿必须外推一个白化带宽（1.6em），'
+              '否则行末字永远停在取色中间调');
+    });
+
     test('classic 连贯性：已播字符内部无色残留、未播区保混色', () async {
       // 端点按位置取后：已播完的字两端同色为白；完全未播（t>=1）的端点取
       // 原有混色。若退回「每字固定左白右封」，已播字符内部残留封面原色；

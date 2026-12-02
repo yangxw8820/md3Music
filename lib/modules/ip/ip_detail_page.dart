@@ -21,7 +21,6 @@ import '../player/secondary_mini_player.dart';
 import '../playlist/playlist_page.dart';
 import '../../widgets/scroll_aware_app_bar.dart';
 import '../../widgets/glass/glass_tab_bar.dart';
-import '../../widgets/glass/glass_top_mask.dart';
 
 /// 编辑精选详情页。
 ///
@@ -260,23 +259,12 @@ class _IpDetailPageState extends State<IpDetailPage>
     return Scaffold(
       // body 延伸到顶栏之下：这是「页签能透出背后内容」的前提。
       extendBodyBehindAppBar: glass,
-      appBar: AppBar(
+      // 五件套统一走 [glassAppBar]。本页顶栏有页签条（bottom），遮罩只能
+      // 盖到「状态栏 + 工具栏」，否则页签被糊住、透不出下方内容。
+      appBar: glassAppBar(
+        context,
         leading: glassBackLeading(context),
-        // 玻璃态栏体透明（渐变交给 GlassTopMask）；关玻璃时为 null，
-        // 沿用主题的 surface 栏体，逐像素与改动前一致。
-        backgroundColor: glass ? Colors.transparent : null,
-        // M3 滚动时会给栏体加 elevation 着色与 surfaceTint，玻璃态必须关掉，
-        // 否则越滚栏体越不透明、页签区被一层色叠住。
-        scrolledUnderElevation: glass ? 0 : null,
-        surfaceTintColor: glass ? Colors.transparent : null,
-        // 遮罩只覆盖「状态栏 + 工具栏」：flexibleSpace 会盖满整条 AppBar，
-        // 不给 height 会把页签区一起糊住，页签就透不出下方内容了。
-        flexibleSpace: glass
-            ? GlassTopMask(
-                height:
-                    MediaQuery.viewPaddingOf(context).top + kToolbarHeight,
-              )
-            : null,
+        maskHeight: glassAppBarMaskHeight(context),
         title: Text(
           widget.title?.isNotEmpty == true ? widget.title! : '编辑精选详情',
           style: Theme.of(

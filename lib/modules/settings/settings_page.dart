@@ -59,6 +59,7 @@ import '../../widgets/glass/glass_controls.dart';
 import '../../widgets/glass/glass_dialog.dart';
 import '../../widgets/glass/glass_sheet.dart';
 import '../../widgets/glass/glass_top_mask.dart';
+import '../../widgets/glass_floating_header.dart';
 import '../../widgets/scroll_aware_app_bar.dart';
 // prism 只用于玻璃质量档枚举（与 material_ui 大量重名，必须前缀导入）。
 import 'package:prism_ui/prism_ui.dart' as prism;
@@ -1412,92 +1413,119 @@ class _SettingsPageState extends State<SettingsPage>
     );
   }
 
-  /// 单列 body（手机 / 窄屏 / 桌面外壳）：与改造前完全一致。
+  /// 单列 body（手机 / 窄屏 / 桌面外壳）。
+  ///
+  /// 玻璃态搜索框**固定**（不进 `ListView`，不随列表滚动），同时它是**浮层**：
+  /// 列表铺满整个 body、从搜索胶囊背后滚过，玻璃才有内容可透。若把搜索框放在
+  /// 列表**上方**占位，它背后永远是空白页面底，玻璃就成一块实色
+  /// （2026-12-01 真机反馈「底下无法透出内容」）。浮层结构见
+  /// [GlassFloatingHeader]（全仓统一实现，别再各页手写 Stack 样板）。
   Widget _buildSinglePaneBody(
     ColorScheme colorScheme,
     SettingsLevel level,
     SettingsCategory? category,
   ) {
+    final bool showSearch =
+        !kDesktopModeEnabled.value &&
+        !kTvBuild &&
+        level == SettingsLevel.overview;
+    final Widget list = _transitioned(
+      level == SettingsLevel.overview
+          ? ListView(
+              key: _sectionListKey(level),
+              children: [
+                if (!kDesktopModeEnabled.value &&
+                    !kTvBuild &&
+                    _searchQuery.trim().isNotEmpty)
+                  ..._buildSearchResults(colorScheme)
+                else
+                  ..._buildCategoryEntries(colorScheme),
+                const Gap(AppSpacing.xxl),
+              ],
+            )
+          : ListView(
+              key: _sectionListKey(level),
+              children: [
+                ListTileTheme(
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.lg,
+                  ),
+                  minVerticalPadding: AppSpacing.sm,
+                  iconColor: colorScheme.onSurfaceVariant,
+                  child: _buildSectionContent(
+                    level: level,
+                    category: category,
+                    colorScheme: colorScheme,
+                  ),
+                ),
+                const Gap(AppSpacing.xxl),
+              ],
+            ),
+    );
     return Center(
       child: ContentWidth(
-        child: _transitioned(
-          level == SettingsLevel.overview
-              ? ListView(
-                  key: _sectionListKey(level),
-                  // 液态玻璃：body 延伸到顶栏下，顶部留白 = 顶栏高 +
-                  // 2×遮罩 overhang，首项不被半透明渐隐区压住。
-                  padding: EdgeInsets.only(
-                    top: glassTopContentInsetWithMask(context),
-                  ),
-                  children: [
-                    // 桌面布局：设置页以分类树导航为主，搜索框在此布局下
-                    // 既冗余又会把整页背景切成两块（用户反馈"背景不一致"），
-                    // 故隐藏。TV 同理：无文本输入路径，搜索框不可用。
-                    if (!kDesktopModeEnabled.value && !kTvBuild)
-                      _buildSearchField(colorScheme),
-                    if (!kDesktopModeEnabled.value &&
-                        !kTvBuild &&
-                        _searchQuery.trim().isNotEmpty)
-                      ..._buildSearchResults(colorScheme)
-                    else
-                      ..._buildCategoryEntries(colorScheme),
-                    const Gap(AppSpacing.xxl),
-                  ],
-                )
-              : ListView(
-                  key: _sectionListKey(level),
-                  padding: EdgeInsets.only(
-                    top: glassTopContentInsetWithMask(context),
-                  ),
-                  children: [
-                    ListTileTheme(
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: AppSpacing.lg,
-                      ),
-                      minVerticalPadding: AppSpacing.sm,
-                      iconColor: colorScheme.onSurfaceVariant,
-                      child: _buildSectionContent(
-                        level: level,
-                        category: category,
-                        colorScheme: colorScheme,
-                      ),
-                    ),
-                    const Gap(AppSpacing.xxl),
-                  ],
-                ),
-        ),
+        child: glassAppBarFloats()
+            // 玻璃态：搜索框浮在列表上方（[GlassFloatingHeader] 实测头部高度
+            // 并让位），列表从胶囊背后滚过。
+            ? GlassFloatingHeader(
+                // 内衬在**页面 context** 算好传进去：组件在 body 内读
+                // `viewPadding.top` 会被 Scaffold 清成 0，少一整个状态栏高度。
+                topInset: glassTopContentInset(context),
+                header: showSearch
+                    ? _buildSearchField(colorScheme)
+                    : const SizedBox.shrink(),
+                child: list,
+              )
+            // 非玻璃态：搜索框正常占位，列表在它下方。
+            : Column(
+                children: [
+                  SizedBox(height: glassTopContentInsetWithMask(context)),
+                  if (showSearch) _buildSearchField(colorScheme),
+                  Expanded(child: list),
+                ],
+              ),
       ),
     );
   }
 
   /// Pad 双列 body：左列分类/搜索列表常驻，右列显示当前选中层内容。
-  /// 总览态右列复用 DetailEmptyState（transparent：不遮挡壁纸背景）；
-  /// 过渡动画只作用于右列（左列静态）。
+  ///
+  /// 左列搜索框与单列同口径：固定（不进 `ListView`）且是**浮层**，列表从它背后
+  /// 滚过，玻璃才有内容可透。过渡动画只作用于右列（左列静态）。
   Widget _buildTwoPaneBody(
     ColorScheme colorScheme,
     SettingsLevel level,
     SettingsCategory? category,
   ) {
+    final bool showSearch =
+        !kDesktopModeEnabled.value &&
+        !kTvBuild &&
+        level == SettingsLevel.overview;
+    final Widget masterList = ListView(
+      children: [
+        if (showSearch && _searchQuery.trim().isNotEmpty)
+          ..._buildSearchResults(colorScheme)
+        else
+          ..._buildCategoryEntries(colorScheme),
+        const Gap(AppSpacing.xxl),
+      ],
+    );
     return SettingsTwoPaneBody(
-      master: ListView(
-        // 液态玻璃：两列都延伸到浮顶栏下，顶部留白同单栏口径。
-        padding: EdgeInsets.only(
-          top: glassTopContentInsetWithMask(context),
-        ),
-        children: [
-          // 同单栏：桌面布局下不显示搜索框（见 _buildPaneBody 内的说明）；
-          // TV 版无文本输入路径，同样不显示。
-          if (!kDesktopModeEnabled.value && !kTvBuild)
-            _buildSearchField(colorScheme),
-          if (!kDesktopModeEnabled.value &&
-              !kTvBuild &&
-              _searchQuery.trim().isNotEmpty)
-            ..._buildSearchResults(colorScheme)
-          else
-            ..._buildCategoryEntries(colorScheme),
-          const Gap(AppSpacing.xxl),
-        ],
-      ),
+      master: glassAppBarFloats()
+          ? GlassFloatingHeader(
+              topInset: glassTopContentInset(context),
+              header: showSearch
+                  ? _buildSearchField(colorScheme)
+                  : const SizedBox.shrink(),
+              child: masterList,
+            )
+          : Column(
+              children: [
+                SizedBox(height: glassTopContentInsetWithMask(context)),
+                if (showSearch) _buildSearchField(colorScheme),
+                Expanded(child: masterList),
+              ],
+            ),
       detail: _transitioned(
         level == SettingsLevel.overview
             ? const DetailEmptyState(
@@ -1508,7 +1536,9 @@ class _SettingsPageState extends State<SettingsPage>
             : ListView(
                 key: _sectionListKey(level),
                 padding: EdgeInsets.only(
-                  top: glassTopContentInsetWithMask(context),
+                  top: glassAppBarFloats()
+                      ? glassTopContentInset(context)
+                      : glassTopContentInsetWithMask(context),
                 ),
                 children: [
                   ListTileTheme(
@@ -2093,10 +2123,44 @@ class _SettingsPageState extends State<SettingsPage>
   }
 
   /// 总览页顶部搜索框。
+  ///
+  /// 玻璃态：外套 prism 液态玻璃胶囊（与搜索页 / 云盘页 / 本地音乐搜索框同款
+  /// `glassPillStyleOf`），填充改透明让外层成为可视层；输入行为、中文输入菜单、
+  /// 清除键全部沿用原 `TextField` 真身。关闭玻璃时逐像素沿用原样式。
   Widget _buildSearchField(ColorScheme colorScheme) {
     if (kTvBuild) {
       return SizedBox.shrink();
     }
+    final bool glass = kLiquidGlassSupported && kLiquidGlassEnabled.value;
+    final Widget field = TextField(
+      controller: _searchController,
+      contextMenuBuilder: buildAppTextContextMenu,
+      onChanged: (v) => setState(() => _searchQuery = v),
+      textInputAction: TextInputAction.search,
+      decoration: InputDecoration(
+        hintText: '搜索设置项',
+        prefixIcon: const Icon(Icons.search),
+        suffixIcon: _searchQuery.isEmpty
+            ? null
+            : AppIconButton(
+                icon: const Icon(Icons.close),
+                onPressed: () {
+                  _searchController.clear();
+                  setState(() => _searchQuery = '');
+                },
+              ),
+        isDense: true,
+        filled: true,
+        // 玻璃模式填充改透明：外层 LiquidGlass 成为可视层。
+        fillColor: glass
+            ? Colors.transparent
+            : colorScheme.surfaceContainerHighest.withValues(alpha: 0.5),
+        border: OutlineInputBorder(
+          borderRadius: AppRadius.xlAll,
+          borderSide: BorderSide.none,
+        ),
+      ),
+    );
     return Padding(
       padding: const EdgeInsets.fromLTRB(
         AppSpacing.md,
@@ -2104,32 +2168,22 @@ class _SettingsPageState extends State<SettingsPage>
         AppSpacing.md,
         AppSpacing.xs,
       ),
-      child: TextField(
-        controller: _searchController,
-        contextMenuBuilder: buildAppTextContextMenu,
-        onChanged: (v) => setState(() => _searchQuery = v),
-        textInputAction: TextInputAction.search,
-        decoration: InputDecoration(
-          hintText: '搜索设置项',
-          prefixIcon: const Icon(Icons.search),
-          suffixIcon: _searchQuery.isEmpty
-              ? null
-              : AppIconButton(
-                  icon: const Icon(Icons.close),
-                  onPressed: () {
-                    _searchController.clear();
-                    setState(() => _searchQuery = '');
-                  },
+      child: glass
+          ? prismThemed(
+              context,
+              prism.LiquidGlass(
+                style: glassPillStyleOf(context),
+                child: Padding(
+                  // 胶囊比输入框大一圈：给按压形变留空间（同搜索页）。
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                  child: field,
                 ),
-          isDense: true,
-          filled: true,
-          fillColor: colorScheme.surfaceContainerHighest.withValues(alpha: 0.5),
-          border: OutlineInputBorder(
-            borderRadius: AppRadius.xlAll,
-            borderSide: BorderSide.none,
-          ),
-        ),
-      ),
+              ),
+            )
+          : field,
     );
   }
 
@@ -2465,17 +2519,8 @@ class _SettingsPageState extends State<SettingsPage>
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _buildGroupLabel('桌面歌词', colorScheme, first: true),
-        if (Platform.isWindows)
-          AppSwitchTile(adaptive: true,
-            title: const Text('允许左右移动'),
-            subtitle: const Text('开启后可在桌面自由拖动；关闭后仅上下移动'),
-            value: DesktopLyricService.instance.allowHorizontalMove,
-            onChanged: (value) {
-              AppHaptics.lightImpact(HapticCategory.control);
-              // ignore: discarded_futures
-              DesktopLyricService.instance.setAllowHorizontalMove(value);
-            },
-          ),
+        // 「允许左右移动」已收入下方 [DesktopLyricSettingsPanel] 外观面板，
+        // 这里不再单列一份，避免同一开关在设备歌词页出现两次。
         // 外观六项配置：字号 / 行式 / 不透明度 / 已唱渐变 / 未唱色 / 锁定。
         // 悬浮窗内的原生面板改配置会经 desktopLyricConfigChanged 回灌到这里，
         // 两端共用 DesktopLyricService 的同一份状态。
@@ -8178,14 +8223,6 @@ class _SettingsPageState extends State<SettingsPage>
             leading: const Icon(Icons.code),
             trailing: const Icon(Icons.open_in_new, size: 18),
             onTap: () => openUpdateWebPage(updateProjectUrl),
-          ),
-          // search: 镜像下载网站 手动下载 下载站 hiwiki
-          ListTile(
-            title: const Text('镜像下载网站'),
-            subtitle: const Text(updateMirrorWebsiteUrl),
-            leading: const Icon(Icons.download_outlined),
-            trailing: const Icon(Icons.open_in_new, size: 18),
-            onTap: () => openUpdateWebPage(updateMirrorWebsiteUrl),
           ),
         ],
         // 渲染引擎与版本号同属"当前构建的事实"，故并入版本组：
