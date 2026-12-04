@@ -39,6 +39,10 @@ class SettingsTwoPaneBody extends StatelessWidget {
           child: Center(
             child: ContentWidth(
               maxWidth: AppLayout.twoPaneDetailMaxWidth,
+              // 双列右列必须封顶：大屏自适应分支会把 maxWidth 当作「窄屏基准」
+              // 并按 92% 扩展，不传 absoluteMax 时 Pad 上右列会宽到 1000+，
+              // 超出 twoPaneDetailMaxWidth 的设计上限（测试实测 1011 vs 720）。
+              absoluteMax: AppLayout.twoPaneDetailMaxWidth,
               child: detail,
             ),
           ),

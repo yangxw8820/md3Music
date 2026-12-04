@@ -28,7 +28,6 @@ import '../../providers/theme_provider.dart';
 import '../../providers/player_provider.dart';
 import '../../services/kugou_api/cloud_song_mapper.dart';
 import '../../services/kugou_api/kugou_api_client.dart';
-import '../../services/kugou_api/kugou_models.dart';
 import '../../widgets/glass/glass_controls.dart';
 import '../../widgets/glass/glass_dialog.dart';
 import '../../widgets/glass/glass_dock_crop.dart';
@@ -127,25 +126,27 @@ class _SearchPageState extends State<SearchPage>
   }
 
   void _onTabChanged() {
-    if (_tabController.indexIsChanging) return;
     // 类型与 TabBar 标签同源于 [kSearchTabs](顺序必须一致)。
     final newType = kSearchTabs[_tabController.index].$1;
-    if (newType != _currentSearchType && _query.isNotEmpty) {
-      _currentSearchType = newType;
-      // 云盘分支随「云盘」页签一并下线(2026-10-10):云盘是本地过滤,
-      // 未加载过才触发懒加载。恢复页签时连同 TabBar/TabBarView 一起解开。
-      // if (newType == 'cloud') {
-      //   if (!_cloudLoaded && !_cloudLoading) {
-      //     _loadCloudSongsForSearch();
-      //   }
-      //   return;
-      // }
-      final kugouProvider = context.read<KugouProvider>();
-      if (kugouProvider.hasSearchResultForType(_query, newType)) {
-        kugouProvider.restoreSearchResultFromCache(_query, newType);
-      } else {
-        _performSearchByType(_query, newType);
-      }
+    if (newType == _currentSearchType || _query.isEmpty) return;
+    // TabController 在动画**开始**就通知(此时 index 已是目标页签),动画结束
+    // 再通知一次。从开始通知就执行类型切换:目标页签在滑动期间就会构建,
+    // 若等动画结束才恢复/搜索,它会先拿全局 searchResults(仍是旧类型数据)
+    // 判空,闪一下「未找到相关结果」。结束通知时类型已相同,天然幂等跳过。
+    _currentSearchType = newType;
+    // 云盘分支随「云盘」页签一并下线(2026-10-10):云盘是本地过滤,
+    // 未加载过才触发懒加载。恢复页签时连同 TabBar/TabBarView 一起解开。
+    // if (newType == 'cloud') {
+    //   if (!_cloudLoaded && !_cloudLoading) {
+    //     _loadCloudSongsForSearch();
+    //   }
+    //   return;
+    // }
+    final kugouProvider = context.read<KugouProvider>();
+    if (kugouProvider.hasSearchResultForType(_query, newType)) {
+      kugouProvider.restoreSearchResultFromCache(_query, newType);
+    } else {
+      _performSearchByType(_query, newType);
     }
   }
 
@@ -667,25 +668,23 @@ class _SearchPageState extends State<SearchPage>
   Widget _buildSongResults() {
     final kugouProvider = context.watch<KugouProvider>();
 
-    if (kugouProvider.isLoading &&
-        (kugouProvider.searchResults?.songs.isEmpty ?? true)) {
+    // 本 tab 只认自己类型的数据:全局 searchResults 可能是页签滑动中的
+    // 其它类型数据,直接判空会在切换时闪「未找到相关结果」。本类型还没
+    // 搜过(首搜/切换中)→ 整屏 loading,绝不落空态兜底。
+    final searchResults = kugouProvider.getCachedSearchResult(_query, 'song');
+
+    if (searchResults == null) {
       return const Center(child: M3ELoadingIndicator());
     }
 
-    if (kugouProvider.error != null &&
-        (kugouProvider.searchResults?.songs.isEmpty ?? true)) {
+    if (kugouProvider.error != null && searchResults.songs.isEmpty) {
       return _buildErrorState(kugouProvider.error!, () {
         kugouProvider.clearError();
         _performSearchByType(_query, 'song');
       });
     }
 
-    final searchResults = kugouProvider.searchResults;
-    List<Song> results = [];
-
-    if (searchResults != null && searchResults.songs.isNotEmpty) {
-      results = searchResults.songs.map((e) => e.toSong()).toList();
-    }
+    final results = searchResults.songs.map((e) => e.toSong()).toList();
 
     if (results.isEmpty) {
       return _buildNoResult();
@@ -771,20 +770,21 @@ class _SearchPageState extends State<SearchPage>
   Widget _buildLyricResults() {
     final kugouProvider = context.watch<KugouProvider>();
 
-    if (kugouProvider.isLoading &&
-        (kugouProvider.searchResults?.songs.isEmpty ?? true)) {
+    // 同 [_buildSongResults]:只认本类型数据,未搜过给 loading,不落空态兜底。
+    final searchResults = kugouProvider.getCachedSearchResult(_query, 'lyric');
+
+    if (searchResults == null) {
       return const Center(child: M3ELoadingIndicator());
     }
 
-    if (kugouProvider.error != null &&
-        (kugouProvider.searchResults?.songs.isEmpty ?? true)) {
+    if (kugouProvider.error != null && searchResults.songs.isEmpty) {
       return _buildErrorState(kugouProvider.error!, () {
         kugouProvider.clearError();
         _performSearchByType(_query, 'lyric');
       });
     }
 
-    final results = kugouProvider.searchResults?.songs ?? const <KugouSongDetail>[];
+    final results = searchResults.songs;
 
     if (results.isEmpty) {
       return _buildNoResult();
@@ -880,25 +880,21 @@ class _SearchPageState extends State<SearchPage>
   Widget _buildAlbumResults() {
     final kugouProvider = context.watch<KugouProvider>();
 
-    if (kugouProvider.isLoading &&
-        (kugouProvider.searchResults?.albums.isEmpty ?? true)) {
+    // 同 [_buildSongResults]:只认本类型数据,未搜过给 loading,不落空态兜底。
+    final searchResults = kugouProvider.getCachedSearchResult(_query, 'album');
+
+    if (searchResults == null) {
       return const Center(child: M3ELoadingIndicator());
     }
 
-    if (kugouProvider.error != null &&
-        (kugouProvider.searchResults?.albums.isEmpty ?? true)) {
+    if (kugouProvider.error != null && searchResults.albums.isEmpty) {
       return _buildErrorState(kugouProvider.error!, () {
         kugouProvider.clearError();
         _performSearchByType(_query, 'album');
       });
     }
 
-    final searchResults = kugouProvider.searchResults;
-    List<Album> results = [];
-
-    if (searchResults != null && searchResults.albums.isNotEmpty) {
-      results = searchResults.albums.map((e) => e.toAlbum()).toList();
-    }
+    final results = searchResults.albums.map((e) => e.toAlbum()).toList();
 
     if (results.isEmpty) {
       return _buildNoResult();
@@ -975,25 +971,21 @@ class _SearchPageState extends State<SearchPage>
   Widget _buildArtistResults() {
     final kugouProvider = context.watch<KugouProvider>();
 
-    if (kugouProvider.isLoading &&
-        (kugouProvider.searchResults?.artists.isEmpty ?? true)) {
+    // 同 [_buildSongResults]:只认本类型数据,未搜过给 loading,不落空态兜底。
+    final searchResults = kugouProvider.getCachedSearchResult(_query, 'artist');
+
+    if (searchResults == null) {
       return const Center(child: M3ELoadingIndicator());
     }
 
-    if (kugouProvider.error != null &&
-        (kugouProvider.searchResults?.artists.isEmpty ?? true)) {
+    if (kugouProvider.error != null && searchResults.artists.isEmpty) {
       return _buildErrorState(kugouProvider.error!, () {
         kugouProvider.clearError();
         _performSearchByType(_query, 'artist');
       });
     }
 
-    final searchResults = kugouProvider.searchResults;
-    List<KugouArtistBrief> results = [];
-
-    if (searchResults != null && searchResults.artists.isNotEmpty) {
-      results = searchResults.artists;
-    }
+    final results = searchResults.artists;
 
     if (results.isEmpty) {
       return _buildNoResult();
@@ -1066,25 +1058,21 @@ class _SearchPageState extends State<SearchPage>
   Widget _buildPlaylistResults() {
     final kugouProvider = context.watch<KugouProvider>();
 
-    if (kugouProvider.isLoading &&
-        (kugouProvider.searchResults?.playlists.isEmpty ?? true)) {
+    // 同 [_buildSongResults]:只认本类型数据,未搜过给 loading,不落空态兜底。
+    final searchResults = kugouProvider.getCachedSearchResult(_query, 'special');
+
+    if (searchResults == null) {
       return const Center(child: M3ELoadingIndicator());
     }
 
-    if (kugouProvider.error != null &&
-        (kugouProvider.searchResults?.playlists.isEmpty ?? true)) {
+    if (kugouProvider.error != null && searchResults.playlists.isEmpty) {
       return _buildErrorState(kugouProvider.error!, () {
         kugouProvider.clearError();
         _performSearchByType(_query, 'special');
       });
     }
 
-    final searchResults = kugouProvider.searchResults;
-    List<KugouPlaylistBrief> results = [];
-
-    if (searchResults != null && searchResults.playlists.isNotEmpty) {
-      results = searchResults.playlists;
-    }
+    final results = searchResults.playlists;
 
     if (results.isEmpty) {
       return _buildNoResult();

@@ -229,6 +229,7 @@ class ThemeProvider extends ChangeNotifier {
     _loadBackgroundImage();
     _loadAmPlayerBlur();
     _loadEmphasizedTypography();
+    _loadColorSchemeVariant();
   }
 
   Future<void> _loadWindowsSettings() async {
@@ -239,6 +240,7 @@ class ThemeProvider extends ChangeNotifier {
       _loadCustomTextColor(), _loadArtistPhotoBackground(),
       _loadLyricDoubleTapToJump(), _loadBackgroundImage(),
       _loadAmPlayerBlur(), _loadEmphasizedTypography(),
+      _loadColorSchemeVariant(),
     ]);
   }
 
@@ -509,6 +511,27 @@ class ThemeProvider extends ChangeNotifier {
     _emphasizedTypography = enabled;
     notifyListeners();
     await SettingsRepository().setEmphasizedTypographyEnabled(enabled);
+  }
+
+  /// MD3E 配色风格（`DynamicSchemeVariant`）。
+  ///
+  /// 默认 [AppTheme.defaultSchemeVariant]（`tonalSpot`），与改造前观感逐值一致。
+  DynamicSchemeVariant get colorSchemeVariant => _colorSchemeVariant;
+  DynamicSchemeVariant _colorSchemeVariant = AppTheme.defaultSchemeVariant;
+
+  /// 加载配色风格；下标越界时由 [AppTheme.schemeVariantFromIndex] 回落默认档。
+  Future<void> _loadColorSchemeVariant() async {
+    final index = await SettingsRepository().getColorSchemeVariantIndex();
+    _colorSchemeVariant = AppTheme.schemeVariantFromIndex(index);
+    notifyListeners();
+  }
+
+  /// 切换配色风格并持久化（存枚举下标）。
+  Future<void> setColorSchemeVariant(DynamicSchemeVariant variant) async {
+    if (_colorSchemeVariant == variant) return;
+    _colorSchemeVariant = variant;
+    notifyListeners();
+    await SettingsRepository().setColorSchemeVariantIndex(variant.index);
   }
 
   /// 加载「显示大小」档位；各平台默认 1.00x，保留用户手动保存的档位。

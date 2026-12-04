@@ -171,6 +171,11 @@ class _CommentsViewState extends State<CommentsView> {
   bool _isLoadingMore = false;
   String? _error;
 
+  /// 首轮加载（/comment/music + 「最热」两轮请求）是否全部结束。
+  /// 未结束前不判「暂无评论」空态：最热接口可能稍后才带回评论，
+  /// 先判空会闪现「暂无评论」再被评论顶掉（全屏播放器首次加载）。
+  bool _initialDone = false;
+
   /// 评论区 id，「最热」接口必需，只能从 /comment/music 的响应里取。
   String _childrenId = '';
 
@@ -341,6 +346,7 @@ class _CommentsViewState extends State<CommentsView> {
       _hotComments.clear();
       _expandedContents.clear();
       _floorStates.clear();
+      _initialDone = false;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _fetchComments();
       });
@@ -355,12 +361,17 @@ class _CommentsViewState extends State<CommentsView> {
   }
 
   Future<void> _fetchComments({bool silent = false}) async {
-    if (_effectiveHash.isEmpty) return;
+    if (_effectiveHash.isEmpty) {
+      // 退化输入(空 hash):不会发起请求,首轮直接结束,按空态渲染而非永久转圈。
+      if (mounted) setState(() => _initialDone = true);
+      return;
+    }
 
     if (!silent) {
       setState(() {
         _isLoading = true;
         _error = null;
+        _initialDone = false;
       });
     }
 
@@ -378,6 +389,10 @@ class _CommentsViewState extends State<CommentsView> {
     // 以及「最热」接口必需的评论区 id。
     _childrenId = result?.childrenId ?? '';
 
+    // 不会再有「最热」请求（失败或无 childrenId）：首轮加载到此结束，
+    // 允许「暂无评论」空态判定。
+    final bool noHotRequest = result == null || _childrenId.isEmpty;
+
     if (mounted) {
       setState(() {
         _isLoading = false;
@@ -391,19 +406,25 @@ class _CommentsViewState extends State<CommentsView> {
           _hotComments = result.hotComments;
         }
         _error = result == null ? kugouProvider.error : kugouProvider.error;
+        if (noHotRequest) _initialDone = true;
       });
     }
-    if (result == null || _childrenId.isEmpty) return;
+    if (noHotRequest) return;
 
-    // 「最热」主列表独立拉取：两个数据源各自缓存，切换排序零请求零等待
+    // 「最热」主列表独立拉取：两个数据源各自缓存，切换排序零请求零等待。
+    // 两轮都回来才结束首轮加载（_initialDone）：否则空态会在最热接口
+    // 返回前闪现「暂无评论」。
     final hot = await KugouApiClient().getToplikedComments(_childrenId, page: 1);
-    if (mounted && hot != null) {
+    if (mounted) {
       setState(() {
-        _toplikedList
-          ..clear()
-          ..addAll(sortCommentsByHotness(hot.comments));
-        _toplikedPage = 1;
-        _toplikedHasMore = hot.comments.length >= 20;
+        if (hot != null) {
+          _toplikedList
+            ..clear()
+            ..addAll(sortCommentsByHotness(hot.comments));
+          _toplikedPage = 1;
+          _toplikedHasMore = hot.comments.length >= 20;
+        }
+        _initialDone = true;
       });
     }
   }
@@ -869,7 +890,10 @@ class _CommentsViewState extends State<CommentsView> {
         ? primaryTextColor
         : Theme.of(context).colorScheme.primary;
 
-    if (_isLoading) {
+    // 首轮加载未结束且列表为空时继续显示 loading：「最热」接口可能稍后
+    // 才带回评论，此时判空会闪现「暂无评论」。
+    if (_isLoading ||
+        (!_initialDone && _activeList.isEmpty && _hotComments.isEmpty)) {
       return Center(child: M3ELoadingIndicator(color: indicatorColor));
     }
 

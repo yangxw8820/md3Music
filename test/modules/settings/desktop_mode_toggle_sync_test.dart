@@ -13,6 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 // path_provider 的平台测试接口，用于隔离设置页初始化时的原生缓存目录查询。
 // ignore: depend_on_referenced_packages
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+import 'package:md3music/core/services/desktop_lyric_service.dart';
 
 /// 「桌面布局」开关的 UI 回显一致性回归。
 ///
@@ -35,7 +36,7 @@ class _TestPaths extends PathProviderPlatform {
 }
 
 void main() {
-  setUp(() => kDesktopModeEnabled.value = false);
+    setUp(() => kDesktopModeEnabled.value = false);
   tearDown(() => kDesktopModeEnabled.value = false);
 
   Future<void> pumpSettings(WidgetTester tester) async {
@@ -75,12 +76,14 @@ void main() {
   }
 
   testWidgets('持久化为开启时：全局判定源读到 true', (tester) async {
+    DesktopLyricService.instance.cancelNativeSyncProbeForTesting();
     await pumpSettings(tester);
     expect(kDesktopModeEnabled.value, isTrue,
         reason: '设置页应把持久化值同步到全局判定源');
   });
 
   testWidgets('持久化为开启时：桌面布局开关显示为开（不是关）', (tester) async {
+    DesktopLyricService.instance.cancelNativeSyncProbeForTesting();
     await pumpSettings(tester);
     await openDesktopToggle(tester);
 
@@ -99,6 +102,7 @@ void main() {
   });
 
   testWidgets('外部改全局判定源后：开关 UI 随之刷新', (tester) async {
+    DesktopLyricService.instance.cancelNativeSyncProbeForTesting();
     await pumpSettings(tester);
     await openDesktopToggle(tester);
 
@@ -119,3 +123,7 @@ void main() {
     );
   });
 }
+
+
+
+

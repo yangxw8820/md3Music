@@ -28,7 +28,7 @@ void main() {
     expect(find.byType(prism.LiquidGlassHost), findsOneWidget);
   });
 
-  testWidgets('Windows等待原生首帧与发现页内容就绪后才挂玻璃宿主', (tester) async {
+  testWidgets('Windows等待原生首帧与首屏信号，不等待全部区块结算', (tester) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.windows;
     resetWindowsGlassStartupGateForTesting();
     try {
@@ -72,14 +72,13 @@ void main() {
       expect(kLiquidGlassEnabledOrPending, isTrue);
       expect(find.byType(prism.LiquidGlassHost), findsNothing);
 
-      markWindowsGlassContentReady(allInitialSectionsSettled: false);
+      markWindowsGlassFirstScreenReady();
       await tester.pump();
       expect(kLiquidGlassEnabled.value, isFalse);
       expect(kLiquidGlassEnabledOrPending, isTrue);
       expect(find.byType(prism.LiquidGlassHost), findsNothing);
 
-      markWindowsGlassContentReady(allInitialSectionsSettled: true);
-      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 750));
       expect(kLiquidGlassEnabled.value, isTrue);
       expect(kLiquidGlassEnabledOrPending, isTrue);
       expect(find.byType(prism.LiquidGlassHost), findsOneWidget);
@@ -109,7 +108,7 @@ void main() {
         ),
       );
 
-      markWindowsGlassContentReady(allInitialSectionsSettled: true);
+      markWindowsGlassFirstScreenReady();
       await tester.pump();
       expect(kLiquidGlassEnabled.value, isFalse);
       expect(kLiquidGlassEnabledOrPending, isTrue);
@@ -124,10 +123,69 @@ void main() {
         null,
       );
       await tester.pump();
+      expect(kLiquidGlassEnabled.value, isFalse);
+      await tester.pump(const Duration(milliseconds: 750));
       expect(kLiquidGlassEnabled.value, isTrue);
       expect(find.byType(prism.LiquidGlassHost), findsOneWidget);
     } finally {
       await tester.pumpWidget(const SizedBox.shrink());
+      debugDefaultTargetPlatformOverride = null;
+      resetWindowsGlassStartupGateForTesting();
+    }
+  });
+
+  testWidgets('Windows首屏等待超时后由原生首帧信号放行', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    resetWindowsGlassStartupGateForTesting();
+    try {
+      setLiquidGlassEnabled(true);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 9));
+      expect(kLiquidGlassEnabled.value, isFalse);
+
+      markWindowsGlassStartupReady();
+      await tester.pump();
+      expect(kLiquidGlassEnabled.value, isFalse);
+      await tester.pump(const Duration(milliseconds: 750));
+      expect(kLiquidGlassEnabled.value, isTrue);
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+      resetWindowsGlassStartupGateForTesting();
+    }
+  });
+
+  testWidgets('Windows持续有帧时推迟到空闲，10秒兜底启用', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    resetWindowsGlassStartupGateForTesting();
+    try {
+      setLiquidGlassEnabled(true);
+      markWindowsGlassStartupReady();
+      markWindowsGlassFirstScreenReady();
+      for (var i = 0; i < 12; i++) {
+        tester.binding.scheduleFrame();
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(kLiquidGlassEnabled.value, isFalse);
+      await tester.pump(const Duration(seconds: 10));
+      expect(kLiquidGlassEnabled.value, isTrue);
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+      resetWindowsGlassStartupGateForTesting();
+    }
+  });
+
+  testWidgets('Windows等待空闲期间手动关闭会取消自动启用', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    resetWindowsGlassStartupGateForTesting();
+    try {
+      setLiquidGlassEnabled(true);
+      markWindowsGlassStartupReady();
+      markWindowsGlassFirstScreenReady();
+      setLiquidGlassEnabled(false);
+      await tester.pump(const Duration(seconds: 11));
+      expect(kLiquidGlassEnabled.value, isFalse);
+      expect(kLiquidGlassEnabledOrPending, isFalse);
+    } finally {
       debugDefaultTargetPlatformOverride = null;
       resetWindowsGlassStartupGateForTesting();
     }

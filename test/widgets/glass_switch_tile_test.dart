@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:prism_ui/prism_ui.dart' as prism;
@@ -189,6 +190,63 @@ void main() {
 
       expect(find.byType(SwitchListTile), findsNothing);
       expect(find.byType(prism.Switch), findsOneWidget);
+    });
+
+    testWidgets('玻璃关：切换开关经 AppHaptics 发一次 control 震动', (tester) async {
+      // 回归：震动收口在 AppSwitchTile 内，调用点不再各自发（否则同一次
+      // 切换震两下），此前一批开关漏发。这里断言「恰好一次」。
+      final vibrations = <Object>[];
+      tester.binding.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'HapticFeedback.vibrate') {
+          vibrations.add(call.arguments);
+        }
+        return null;
+      });
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+
+      await tester.pumpWidget(
+        host(AppSwitchTile(title: const Text('翻译歌词'), value: false, onChanged: (_) {})),
+      );
+
+      await tester.tap(find.byType(SwitchListTile));
+      await tester.pump();
+
+      expect(vibrations, hasLength(1));
+    });
+
+    testWidgets('玻璃开：整行点击同样发一次 control 震动', (tester) async {
+      final vibrations = <Object>[];
+      tester.binding.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'HapticFeedback.vibrate') {
+          vibrations.add(call.arguments);
+        }
+        return null;
+      });
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+
+      kLiquidGlassEnabled.value = true;
+      await tester.pumpWidget(
+        host(
+          AppSwitchTile(
+            title: const Text('罗马音歌词'),
+            value: false,
+            onChanged: (_) {},
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('罗马音歌词'));
+      await tester.pump();
+
+      expect(vibrations, hasLength(1));
     });
   });
 

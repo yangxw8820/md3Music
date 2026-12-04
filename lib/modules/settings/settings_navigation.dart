@@ -14,6 +14,7 @@ class SettingsSubpage {
     required this.icon,
     required this.description,
     required this.builder,
+    this.hideEntry = false,
   });
 
   /// 子页标题，同时作为导航键（同一分类内唯一）
@@ -27,6 +28,23 @@ class SettingsSubpage {
 
   /// 三级页内容构建器。由设置页 State 提供，可访问其全部本地状态与仓储。
   final Widget Function(ColorScheme colorScheme) builder;
+
+  /// 为 true 时不在二级页列出入口，但仍可通过其它入口跳转（如「自定义调节」
+  /// 仅在选择自定义档后出现）。搜索与导航模型照常保留。
+  final bool hideEntry;
+}
+
+/// 一级总览分组。分类按此字段渲染，不再用 take/skip 按下标切片
+/// （下标切片会被平台条件增删的分类打乱，TV/Windows 都曾出现错组）。
+enum SettingsGroup { interface, playback, device, app }
+
+extension SettingsGroupLabel on SettingsGroup {
+  String get label => switch (this) {
+    SettingsGroup.interface => '界面与显示',
+    SettingsGroup.playback => '播放与音频',
+    SettingsGroup.device => '设备与硬件',
+    SettingsGroup.app => '应用与管理',
+  };
 }
 
 /// 二级页面（设置分类）。
@@ -38,6 +56,7 @@ class SettingsCategory {
     this.leading,
     this.body,
     this.subpages = const <SettingsSubpage>[],
+    this.group = SettingsGroup.app,
   });
 
   /// 分类标题（二级页 AppBar 标题、搜索索引的 category 字段）
@@ -59,6 +78,9 @@ class SettingsCategory {
 
   /// 三级子页列表；为空表示该分类不下钻（宿主注入的分类走此路径）。
   final List<SettingsSubpage> subpages;
+
+  /// 一级总览分组。默认 app 供宿主注入的旧扩展点使用（无需改签名）。
+  final SettingsGroup group;
 
   bool get hasSubpages => subpages.isNotEmpty;
 
@@ -109,6 +131,16 @@ SettingsLevel resolveSettingsLevel({
   if (subpage != null) return (category: category, subpage: null);
   return (category: null, subpage: null);
 }
+
+/// 从搜索结果或「猜你想找」卡片跳转时置 true，让目标页所有折叠区一次性展开。
+///
+/// 用户手动导航进页时保持 false（折叠区维持各自记忆态）。
+/// 复位时机见 settings_page.dart 的 _navigateTo / _openSection / _openSubpage
+/// 与 SettingsCollapsibleSection 的 header 点击 —— 不能靠 dispose：Windows
+/// 下设置页由 IndexedStack 保活，dispose 不触发。
+final ValueNotifier<bool> kSettingsRevealAllSections = ValueNotifier<bool>(
+  false,
+);
 
 /// 设置页 Pad 双列视图开关（纯函数，便于单测）。
 ///

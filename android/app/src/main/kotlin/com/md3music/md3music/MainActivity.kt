@@ -501,23 +501,31 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    /** 启用旧版或当前 launcher alias，并关闭另一个，避免桌面出现重复图标。 */
-    private fun setLegacyLauncherIcon(useLegacy: Boolean) {
+    /** 启用指定 launcher alias，并关闭其余（modern / legacy / minimal_red_note 三选一）。 */
+    private fun setLauncherIcon(mode: String) {
         val classPrefix = MainActivity::class.java.name.substringBeforeLast('.')
         val modern = ComponentName(this, "$classPrefix.LauncherModernIcon")
         val legacy = ComponentName(this, "$classPrefix.LauncherLegacyIcon")
-        val selected = if (useLegacy) legacy else modern
-        val disabled = if (useLegacy) modern else legacy
+        val minimalRedNote = ComponentName(this, "$classPrefix.LauncherMinimalRedNoteIcon")
+        val selected = when (mode) {
+            "legacy" -> legacy
+            "minimal_red_note" -> minimalRedNote
+            else -> modern
+        }
         packageManager.setComponentEnabledSetting(
             selected,
             PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
             PackageManager.DONT_KILL_APP,
         )
-        packageManager.setComponentEnabledSetting(
-            disabled,
-            PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-            PackageManager.DONT_KILL_APP,
-        )
+        for (alias in listOf(modern, legacy, minimalRedNote)) {
+            if (alias != selected) {
+                packageManager.setComponentEnabledSetting(
+                    alias,
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    PackageManager.DONT_KILL_APP,
+                )
+            }
+        }
     }
 
     /// 复用后台（headless）FlutterEngine：线控耳机「唤醒播放」被拉起时，
@@ -618,13 +626,28 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.md3music.md3music/app_icon")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    // 新接口：mode ∈ 'modern' / 'legacy' / 'minimal_red_note'
+                    "setIcon" -> {
+                        val mode = call.arguments as? String
+                        if (mode == null) {
+                            result.error("INVALID_ARGUMENT", "mode 必须为字符串", null)
+                        } else {
+                            runCatching { setLauncherIcon(mode) }
+                                .onSuccess { result.success(null) }
+                                .onFailure {
+                                    result.error("ICON_SWITCH_FAILED", it.message, null)
+                                }
+                        }
+                    }
+                    // 旧接口兼容：布尔开关映射到 modern / legacy
                     "setLegacyIcon" -> {
                         val useLegacy = call.arguments as? Boolean
                         if (useLegacy == null) {
                             result.error("INVALID_ARGUMENT", "enabled 必须为布尔值", null)
                         } else {
-                            runCatching { setLegacyLauncherIcon(useLegacy) }
-                                .onSuccess { result.success(null) }
+                            runCatching {
+                                setLauncherIcon(if (useLegacy) "legacy" else "modern")
+                            }.onSuccess { result.success(null) }
                                 .onFailure {
                                     result.error("ICON_SWITCH_FAILED", it.message, null)
                                 }

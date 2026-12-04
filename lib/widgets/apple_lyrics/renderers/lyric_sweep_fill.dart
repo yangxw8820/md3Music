@@ -282,3 +282,52 @@ double sweepAlphaAt(double front, double feather, double x, {bool rtl = false}) 
     colors: colors,
   );
 }
+
+/// Impeller 宽渐变拆段（mediump/fp16 溢出规避）。
+///
+/// 背景：Flutter P1 issue flutter/flutter#195159 —— Impeller 线性渐变 shader
+/// 的坐标按 mediump 计算，Android GPU 驱动普遍实现为 fp16：渐变矩形宽超过
+/// ~256px 时 shader 内坐标溢出 fp16 上限 65504，渐变退化为「两端色 + 硬
+/// 边界」，观感为竖向条带（Windows 桌面驱动 mediump 通常按 fp32 算，故
+/// Windows 不复现）。引擎修复（PR flutter/flutter#195036 改 highp）发布前
+/// 的应用侧规避：把宽渐变拆成多段，每段矩形宽 ≤ [maxSegmentPx]。
+///
+/// 数学等价：分段只是把同一条线性映射按段重映射——段内局部 t' 与全局 t
+/// 是同一数值（t = 段起点 + t' × 段宽，全局渐变值只依赖 t），单段内与单段
+/// `LinearGradient` 逐像素一致；段边界两侧颜色连续（前段末 stop 与后段
+/// 首 stop 对应同一全局值）。窄矩形（宽 ≤ [maxSegmentPx]）不分段，行为
+/// 与单段渐变完全一致。
+///
+/// [width] 渐变矩形宽（px）；[stops] 为 [0,1] 上的全局停点（升序，可重复）。
+/// 返回每段的局部 stops；长度为 1 表示无需分段（直接原 stops 建 shader）。
+///
+/// 段为**等宽**（每段宽 = width/n ≤ [maxSegmentPx]），与绘制侧的等宽分段
+/// 矩形一一对应；非整除宽度（如 401px）不会产生几何/停点错位。
+List<List<double>> splitGradientStops({
+  required double width,
+  required List<double> stops,
+  double maxSegmentPx = 200,
+}) {
+  final double safeMax =
+      (maxSegmentPx.isFinite && maxSegmentPx > 0) ? maxSegmentPx : 200;
+  if (!width.isFinite ||
+      width <= 0 ||
+      stops.isEmpty ||
+      stops.any((s) => !s.isFinite)) {
+    return <List<double>>[List<double>.of(stops)];
+  }
+  final int segments = math.max(1, (width / safeMax).ceil());
+  if (segments <= 1) return <List<double>>[List<double>.of(stops)];
+  final List<List<double>> out = <List<double>>[];
+  for (int i = 1; i <= segments; i++) {
+    // 等宽段：段 i（1 基）覆盖全局 [ (i-1)/n, i/n ]，局部 t' = (t - shift)/scale
+    final double shift = (i - 1) / segments;
+    final double scale = 1 / segments;
+    out.add(
+      <double>[
+        for (final double s in stops) (((s - shift) / scale).clamp(0.0, 1.0).toDouble()),
+      ],
+    );
+  }
+  return out;
+}

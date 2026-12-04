@@ -256,8 +256,9 @@ void main() {
     // 从真实还原入口验证：运行中的主题、设置显示和分栏一起恢复默认。
     kWindowsTwoPaneEnabled.value = true;
     await tester.pumpAndSettle();
+    // 「关于」是一级分类，点进去直接是设置内容。分类变多后需先滚动到可见。
     await tester.scrollUntilVisible(
-      find.text('关于'),
+      find.widgetWithText(ListTile, '关于'),
       400,
       scrollable: find
           .descendant(

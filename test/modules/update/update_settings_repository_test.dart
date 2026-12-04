@@ -27,6 +27,29 @@ void main() {
     expect(await repo.getLegacyAppIconEnabled(), isTrue);
   });
 
+  test('图标模式写入后可读回（同键存 String 不能再被当 bool 强转）', () async {
+    SharedPreferences.setMockInitialValues({});
+    final repo = SettingsRepository();
+    for (final mode in ['legacy', 'minimal_red_note', 'modern']) {
+      await repo.setAppIconMode(mode);
+      expect(await repo.getAppIconMode(), mode);
+    }
+  });
+
+  test('图标模式兼容旧的布尔值 true', () async {
+    SharedPreferences.setMockInitialValues({
+      'settings_legacy_app_icon_enabled': true,
+    });
+    expect(await SettingsRepository().getAppIconMode(), 'legacy');
+  });
+
+  test('图标模式兼容旧的布尔值 false', () async {
+    SharedPreferences.setMockInitialValues({
+      'settings_legacy_app_icon_enabled': false,
+    });
+    expect(await SettingsRepository().getAppIconMode(), 'modern');
+  });
+
   test('上次检查时间为空时返回 0', () async {
     SharedPreferences.setMockInitialValues({});
     expect(await SettingsRepository().getUpdateLastCheckMs(), 0);

@@ -11,6 +11,7 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 // ignore: depend_on_referenced_packages
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+import 'package:md3music/core/services/desktop_lyric_service.dart';
 
 class _TestPaths extends PathProviderPlatform {
   @override
@@ -47,9 +48,10 @@ class _SettingsTabHostState extends State<_SettingsTabHost> {
 }
 
 void main() {
-  testWidgets('Windows 设置标签页隐藏时释放车机面板抑制，重新显示时恢复', (
+    testWidgets('Windows 设置标签页隐藏时释放车机面板抑制，重新显示时恢复', (
     tester,
   ) async {
+    DesktopLyricService.instance.cancelNativeSyncProbeForTesting();
     SharedPreferences.setMockInitialValues({});
     final previousPaths = PathProviderPlatform.instance;
     PathProviderPlatform.instance = _TestPaths();
@@ -88,3 +90,7 @@ void main() {
     expect(carMode.panelVisible, isFalse);
   });
 }
+
+
+
+

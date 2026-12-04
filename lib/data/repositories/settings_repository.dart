@@ -52,6 +52,7 @@ class SettingsRepository {
       'use_text_shadow',
       'text_shadow_blur',
       'emphasized_typography',
+      'color_scheme_variant',
       'grid_columns',
       'desktop_sidebar_width',
       'desktop_detail_ratio',
@@ -174,9 +175,10 @@ class SettingsRepository {
   static const String _keyUpdateReminderEnabled =
       'settings_update_reminder_enabled';
 
-  /// Android 桌面图标是否使用旧版图标（默认关闭，沿用当前图标）。
-  static const String _keyLegacyAppIconEnabled =
-      'settings_legacy_app_icon_enabled';
+  /// Android 桌面图标模式：'modern'（当前渐变音符）/ 'legacy'（旧版紫底音符）/
+  /// 'minimal_red_note'（zzzhhe999 投稿的红底音符图标）。
+  /// 默认 'modern'。key 沿用旧键名，老用户的开关值按布尔语义迁移。
+  static const String _keyAppIconMode = 'settings_legacy_app_icon_enabled';
 
   /// 上次网络检查的时间戳（ms）。属于记账状态而非用户设置，故不加 settings_ 前缀。
   static const String _keyUpdateLastCheckMs = 'update_last_check_ms';
@@ -534,6 +536,24 @@ class SettingsRepository {
     await prefs.setBool(_keyEmphasizedTypography, value);
   }
 
+  /// MD3E 配色风格（`dynamicSchemeVariant`），以枚举下标持久化。
+  ///
+  /// 默认 0 = `tonalSpot`，与 MD3E 改造前的观感逐值一致；变体由用户 opt-in。
+  /// 存下标而非名字：`DynamicSchemeVariant` 是 material_ui 的枚举，
+  /// 名字在跨版本时可能改写，下标 + 越界回落（见 `AppTheme.schemeVariantFromIndex`）
+  /// 更稳；越界只会回落到默认档，不会崩。
+  static const String _keyColorSchemeVariant = 'color_scheme_variant';
+
+  Future<int> getColorSchemeVariantIndex() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getInt(_keyColorSchemeVariant) ?? 0;
+  }
+
+  Future<void> setColorSchemeVariantIndex(int index) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_keyColorSchemeVariant, index);
+  }
+
   Future<String> getDefaultQuality() async {
     final prefs = await SharedPreferences.getInstance();
     return prefs.getString(_keyDefaultQuality) ?? '128';
@@ -633,15 +653,36 @@ class SettingsRepository {
     await prefs.setBool(_keyUpdateReminderEnabled, enabled);
   }
 
-  /// 是否还原旧版 Android 桌面图标。未设置时沿用当前图标。
-  Future<bool> getLegacyAppIconEnabled() async {
+  /// 当前 Android 桌面图标模式（'modern' / 'legacy' / 'minimal_red_note'）。
+  /// 未设置时默认 'modern'；读到旧布尔值（true/false）按语义迁移。
+  ///
+  /// 该键历史上存过 bool、现在存 String，必须用无类型的 [SharedPreferences.get]
+  /// 读取：`getString`/`getBool` 内部都是 `as` 强转，同键混用两种类型会抛
+  /// TypeError，进而让整条设置加载中断、重启后图标选择回退成默认值。
+  Future<String> getAppIconMode() async {
     final prefs = await SharedPreferences.getInstance();
-    return prefs.getBool(_keyLegacyAppIconEnabled) ?? false;
+    final raw = prefs.get(_keyAppIconMode);
+    if (raw is String) {
+      if (raw == 'minimal_red_note') return 'minimal_red_note';
+      if (raw == 'legacy') return 'legacy';
+      return 'modern';
+    }
+    if (raw == true) return 'legacy';
+    return 'modern';
+  }
+
+  Future<void> setAppIconMode(String mode) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_keyAppIconMode, mode);
+  }
+
+  /// 是否还原旧版 Android 桌面图标（兼容旧调用方，映射到图标模式）。
+  Future<bool> getLegacyAppIconEnabled() async {
+    return (await getAppIconMode()) == 'legacy';
   }
 
   Future<void> setLegacyAppIconEnabled(bool enabled) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(_keyLegacyAppIconEnabled, enabled);
+    await setAppIconMode(enabled ? 'legacy' : 'modern');
   }
 
   /// 上次成功发起 Release 检查的时间戳（ms）；未检查过返回 0。
@@ -2762,5 +2803,44 @@ class SettingsRepository {
   Future<void> setMcpRequireConfirm(bool v) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_keyMcpRequireConfirm, v);
+  }
+
+  // ── 设置搜索「最近查看」 ──────────────────────────────────────────────
+  //
+  // 这是导航历史而非设置项，故键名不带 settings_ 前缀，
+  // 不进 resetAllSettingsToDefaults 的清理白名单（还原设置后仍保留）。
+
+  static const String _keyRecentSettings = 'recent_settings_entries';
+  static const int _maxRecentSettings = 5;
+
+  /// 读取最近查看的设置项，每项为 (label, category, subpage) 三元组。
+  Future<List<(String, String, String)>> loadRecentSettingsEntries() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getStringList(_keyRecentSettings) ?? const <String>[];
+    final result = <(String, String, String)>[];
+    for (final item in raw) {
+      final parts = item.split('\u001f');
+      if (parts.length == 3) {
+        result.add((parts[0], parts[1], parts[2]));
+      }
+    }
+    return result;
+  }
+
+  /// 记录一次最近查看（最多 5 条，去重，最新在前）。
+  Future<void> addRecentSettingsEntry({
+    required String label,
+    required String category,
+    required String subpage,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    final encoded = '$label\u001f$category\u001f$subpage';
+    final raw = prefs.getStringList(_keyRecentSettings) ?? <String>[];
+    raw.remove(encoded);
+    raw.insert(0, encoded);
+    await prefs.setStringList(
+      _keyRecentSettings,
+      raw.take(_maxRecentSettings).toList(),
+    );
   }
 }

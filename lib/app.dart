@@ -920,6 +920,7 @@ class _AppViewState extends State<_AppView> {
           emphasized: themeProvider.emphasizedTypographyEnabled,
           labelBehavior: themeProvider.navLabelBehavior,
           predictiveBack: predictiveBack,
+          schemeVariant: themeProvider.colorSchemeVariant,
         ),
         themeProvider,
       ),
@@ -932,6 +933,7 @@ class _AppViewState extends State<_AppView> {
           emphasized: themeProvider.emphasizedTypographyEnabled,
           labelBehavior: themeProvider.navLabelBehavior,
           predictiveBack: predictiveBack,
+          schemeVariant: themeProvider.colorSchemeVariant,
         ),
         themeProvider,
       ),
@@ -3010,6 +3012,10 @@ class _MainLayoutState extends State<_MainLayout>
     // / [_onBarFormSettingChanged]），不走这里，避免「目标没变却被当导航」。
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      // 发现页由首个区块/终态单独发信号；其余一级页首帧绘制后即可挂载玻璃。
+      if (currentTab.id != 'discover') {
+        markWindowsGlassFirstScreenReady();
+      }
       _syncBarFormTarget();
     });
 

@@ -245,6 +245,32 @@ class ResponsiveShellState extends State<ResponsiveShell> {
     }
   }
 
+  /// 丢弃已离开 [ResponsiveShell.visibleTabs] 的 tab 的二级判定状态。
+  ///
+  /// tab 从可见列表里移出时（设置页关掉某个页面的显示开关），它的内层
+  /// Navigator 连同栈底路由一起被卸载；栈底路由的 `isFirst` 依赖
+  /// `Route._navigator != null`，卸载后翻成 false。按 tabId 缓存的
+  /// [_TabRouteDepthObserver] 却活过整轮，`_present` 里留着一堆已死的路由；
+  /// tab 重新加入时复用同一个观察者，[hasPushedRoute] 就把历史路由当成了
+  /// 「push 出来的页面」，于是上报二级、底栏收起——重启应用才恢复
+  /// （Discussion #264，2026-12-02 报告：把「收藏」的显示开关关掉再打开，
+  /// 再点进「收藏」，底栏就不见了）。
+  ///
+  /// 在离开的当下清空，让重新加入的 tab 从一个全新的栈重新积累事实；
+  /// 详情面板独占整宽的残留同样清掉，否则双栏 tab 会带着旧的独占态回来。
+  void _forgetDetachedTabs() {
+    final visible = <String>{for (final tab in widget.visibleTabs) tab.id};
+    final detached = <String>{
+      ..._depths.keys,
+      ..._detailExclusive.keys,
+    }.where((id) => !visible.contains(id)).toList();
+    if (detached.isEmpty) return;
+    for (final id in detached) {
+      _depths[id]?.forgetRoutes();
+      _detailExclusive.remove(id);
+    }
+  }
+
   /// 已上报的「处于二级页」状态，用于去重；以及把通知推迟到帧末的调度标记。
   bool _reportedSecondary = false;
   bool _notifyScheduled = false;
@@ -252,6 +278,11 @@ class ResponsiveShellState extends State<ResponsiveShell> {
   @override
   void didUpdateWidget(covariant ResponsiveShell oldWidget) {
     super.didUpdateWidget(oldWidget);
+    // 先丢掉已离开可见列表的 tab 的判定状态，再重算：否则会拿旧观察者里的
+    // 历史路由给新栈定级（见 [_forgetDetachedTabs]）。
+    if (oldWidget.visibleTabs != widget.visibleTabs) {
+      _forgetDetachedTabs();
+    }
     // 切 tab 后「哪个栈算当前栈」变了，但不会有路由事件进来，必须主动重算一次。
     if (oldWidget.selectedIndex != widget.selectedIndex ||
         oldWidget.visibleTabs != widget.visibleTabs) {
@@ -1036,6 +1067,17 @@ class _TabRouteDepthObserver extends NavigatorObserver {
   /// [ResponsiveShellState._scheduleDepthReport]：底栏收起/恢复会当场改变
   /// Tab 栈高度，转场途中改高度会把框架 Hero 的飞行封面拉长）。
   bool get transitionSettling => _inTransition.isNotEmpty;
+
+  /// 清空「在场」与转场跟踪，供 tab 离开可见列表时复位。
+  ///
+  /// 卸载会把栈底路由的 `isFirst` 翻成 false，历史路由在这里已经不能说明任何
+  /// 事实（见 [ResponsiveShellState._forgetDetachedTabs]）。转场里的路由同样
+  /// 已经随子树卸载，其动画不再推进，留着只会让 [transitionSettling] 永远为真，
+  /// 把后续上报卡死。
+  void forgetRoutes() {
+    _present.clear();
+    _inTransition.clear();
+  }
 
   /// 页面路由进出时跟踪其转场，收敛后通知重报。弹层（PopupRoute）不构成页面
   /// 层级、也不参与底栏时机，不跟踪。

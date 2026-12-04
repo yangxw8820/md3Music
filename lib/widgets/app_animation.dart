@@ -278,7 +278,7 @@ class _ShimmerLoadingState extends State<ShimmerLoading>
   void _onTick() {
     final stepMs = PlayerFrameDriver.step.inMilliseconds;
     double advanceMs = stepMs.toDouble();
-    if (kLiquidGlassEnabled.value) {
+    if (kLiquidGlassEnabledOrPending) {
       _accumulatedMs += stepMs;
       if (_accumulatedMs < _glassThrottleMs) return;
       advanceMs = _accumulatedMs;

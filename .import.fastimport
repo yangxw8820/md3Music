@@ -35509,3 +35509,277 @@ Merge pull request #202 from Little-White3110/rust-local-two
 Enhance glass UI and inline scroll features in lyrics section
 from :3280
 merge :3282
+commit refs/heads/rust-local-force
+mark :3284
+author github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1796264936 +0000
+committer github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1796264936 +0000
+data 32
+chore: update GitHub star trend
+from :3283
+commit refs/heads/rust-local-force
+mark :3285
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796299783 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796299783 +0800
+data 888
+feat(android): 新增红底音符桌面图标并改造为三选一切换
+
+社区投稿 zzzhhe999 的 minimal-red-note 图标按自适应图标三层规范接入：
+background（#FF3B30→#DC1B22 垂直渐变）/ foreground（纯白音符）/
+monochrome（纯黑剪影，与 foreground 的 alpha 逐像素一致）。
+
+- AndroidManifest 增加第三个 activity-alias .LauncherMinimalRedNoteIcon，
+  默认 disabled，三个 alias 运行时只启用一个，避免桌面出现重复图标。
+- drawable-anydpi-v26 补自适应层组合；drawable-nodpi 留同名 PNG 供
+  API 24/25 回退。
+- MainActivity 的 setLegacyLauncherIcon(Boolean) 改为
+  setLauncherIcon(String)，MethodChannel 新增 setIcon（mode 字符串），
+  旧 setLegacyIcon 布尔调用保留并映射到 modern/legacy。
+- 图标素材同时放入 assets/icon-contributions/，供设置页缩略预览复用。
+from :3284
+commit refs/heads/rust-local-force
+mark :3286
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796299788 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796299788 +0800
+data 767
+feat(settings): 关于页图标开关改为三选一图标选择器
+
+原「还原旧版本 App 图标」开关只能在新旧两版之间二选一，接入社区投稿的
+红底音符图标后改为列表选择。
+
+- SettingsRepository 增加 getAppIconMode/setAppIconMode，取值
+  'modern' / 'legacy' / 'minimal_red_note'；沿用原 key
+  settings_legacy_app_icon_enabled，读到旧布尔值按语义迁移。
+  旧 getLegacyAppIconEnabled/setLegacyAppIconEnabled 保留为兼容层。
+- 关于页 ListTile「切换图标」点击弹出底部选择列表，每项带缩略预览与
+  当前勾选态；切换后经 setIcon 通道立即生效，不打断播放。
+- 还原所有设置时若图标非 modern 先切回 modern。
+- 同步重建设置搜索索引。
+from :3285
+commit refs/heads/rust-local-force
+mark :3287
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796301200 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796301200 +0800
+data 1198
+fix(shell): tab 关闭再开启后误判二级页收起底栏
+
+Discussion #264 报告：开启「二级页面隐藏菜单底栏」后，把某个一级 tab 的
+显示开关关掉再打开，再点进该 tab，底栏被当成二级页收起了，重启应用才恢复。
+
+根因：tab 从 visibleTabs 移除时，它内层 Navigator 连同栈底路由一起卸载，
+Route.isFirst 依赖 _navigator != null，栈底路由的 isFirst 由 true 翻成 false；
+而按 tabId 缓存的 _TabRouteDepthObserver 与其 _present 集合活过整轮，
+tab 重新加入时 putIfAbsent 复用同一观察者，hasPushedRoute 把上一世的路由
+当成 push 出来的页面，于是上报二级、底栏收起。
+
+修法：didUpdateWidget 里先丢状态再重算。新增 _forgetDetachedTabs() 清空
+已离开可见列表的 tab 的观察者，并清掉残留的详情面板独占态；观察者新增
+forgetRoutes() 同时清 _inTransition——残留转场记录会让 transitionSettling
+永远为真，把后续上报卡死。
+
+回归测试 responsive_shell_tab_toggle_test.dart 覆盖两条路径：栈底 tab 关掉
+再开启仍是一级；停在二级页的 tab 关掉再开启后恢复一级判定。
+from :3286
+commit refs/heads/rust-local-force
+mark :3288
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796302616 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796302627 +0800
+data 559
+fix(settings): 图标选择重启后回退默认值，首个选项改名为默认图标
+
+同一偏好键历史上存 bool、现在存 String，读取时又同时调 getString 与
+getBool，二者内部都是 `as` 强转，String 被当 bool 读会抛 TypeError，
+整条设置加载中断，重启后图标选择回退成默认值。
+
+改用无类型的 prefs.get 按运行时类型分支，兼容旧布尔值；并把首个选项
+「当前图标（渐变音符）」改名为「默认图标（渐变音符）」，避免被误读成
+已选中的当前项。
+from :3287
+commit refs/heads/rust-local-force
+mark :3289
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796282690 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796282690 +0800
+data 1436
+feat(settings): 重构设置页信息架构并新增配色风格选项
+
+- 设置页按 SettingsGroup 分组渲染，替代按下标切片，修复 TV 与 Windows 下分类错组问题
+- 新增配色风格选项，支持标准、表现力、高饱和、忠于取色四种 DynamicSchemeVariant，默认 tonalSpot 保持原观感
+- 持久化配色风格为枚举下标，越界时回落默认档，避免版本回退导致 RangeError
+- 移除播放页样式相关 4 个模拟预览卡，改为顶栏预览真实播放页入口，消除第二实现偏差
+- 新增搜索最近查看记录，最多保留 5 条，去重且最新在前，不随还原设置清除
+- 新增猜你想找卡片，基于设置项关联关系推荐相关入口，并支持一键展开目标页所有折叠区
+- 将 USB 独占从一级分类降为播放下的三级子页，歌词内容独立为三级子页，减少一级入口层级
+- 将震动反馈按类别控制与音乐节奏震动收进折叠区，首屏只留总开关，减少滚动距离
+- 统一滑块行组件 SettingsSliderRow，修复数值槽宽度自适应导致滑轨位移的问题
+- 为 DesktopLyricService 增加测试专用取消原生窗口巡检 Timer 的方法，避免 widget 测试残留定时器
+- 修复双列设置右列宽度超出设计上限的问题，通过 absoluteMax 封顶
+- 补充设置页相关测试覆盖，涵盖导航、搜索、预览、生命周期与平台差异场景
+from :3282
+commit refs/heads/rust-local-force
+mark :3290
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796286508 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796286508 +0800
+data 896
+feat(theme): 补齐 MD3E 组件主题并修正 TV 包符号判据
+
+- 新增 20 项组件主题，覆盖按钮、弹层、选择、导航、搜索、反馈及低频组件，组件主题覆盖率从 11/40 提升至 31/40
+- 按钮四族统一使用 StadiumBorder 胶囊形状，IconButton 改用 CircleBorder 正圆，与既有圆角方语汇对齐
+- 对话框与弹出菜单分别采用 28dp 与 16dp 圆角，并统一 surfaceContainerHigh 背景与遮罩压暗
+- 硬约束：仅设置 shape、color、textStyle 字段，不触碰 minimumSize、padding、constraints 等布局尺寸，避免与紧凑及 TV 10-foot 两套取值冲突
+- 修正 android.ps1 中 TV 包符号判据：弃用公共依赖类 DpadFocusable，改用 TvMainShell 与 TvMenuKeyShortcuts 等 TV 专属符号，消除正常包误报
+- 补充批次 2 实施计划文档，记录未补 9 项主题的理由及真机验收清单
+from :3289
+commit refs/heads/rust-local-force
+mark :3291
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796289744 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796289744 +0800
+data 804
+refactor(ui): 迁移菜单控件到 m3e_core 并修复自检误报
+
+- 将 remote_storage_page、brush_vertical_page、lyrics_preview_page 的 PopupMenuButton 替换为 M3EPopupMenuButton，统一 M3E 菜单观感
+- 为 M3EPopupMenuButton 显式指定 triggerStyle 为 M3EButtonStyle.text，避免默认 tonal 样式在行尾产生色块回归
+- 将 desktop_lyric_settings_panel 的字号下拉从 DropdownButton 迁移到 TvDropdownMenu，保留原 ListTile subtitle 文案并处理重复参数冲突
+- 修复打包自检误报：原 DpadFocusable 符号在普通包中因 TvCardFocus 无条件导入而误判存在，改用 TvMainShell 与 TvMenuKeyShortcuts 等 TV 专属类作为判据
+- 更新 UI 升级计划文档，记录批次 2 补丁与批次 3 的改动细节、验证结果及未处理事项
+from :3290
+commit refs/heads/rust-local-force
+mark :3292
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796291167 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796291167 +0800
+data 436
+refactor(sheet): 用 m3e_core 的 M3ELoadingIndicator 替换自实现组件
+
+- 删除 lib/widgets/md3e_loading_indicator.dart 自实现，改用 m3e_core 提供的 M3ELoadingIndicator
+- 更新 sheet_square_page 与 song_sheet_sheet 的引用，移除旧组件导入
+- 列表尾部加载更多指示器通过 constraints 指定 20dp 尺寸，保持原有行高
+- 移除不再使用的 PlayerFrameDriver 依赖，简化加载动画实现
+from :3291
+commit refs/heads/rust-local-force
+mark :3293
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796301637 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796301637 +0800
+data 708
+feat(settings): 状态栏歌词字号改为档位滑块并统一开关震动
+
+- 状态栏歌词字号从下拉菜单改为五档滑块，档位为 12/14/16/18/22，滑块按索引映射避免停在酷狗不存在的字号
+- 拖动滑块时仅推送原生预览不写盘，松手才持久化，减少拖动过程中的磁盘写入
+- 桌面歌词设置面板的宽度滑块在 TV 构建下改用 RemoteSlider，避免 M3ESlider 吞掉四方向键
+- 开关切换震动统一收口到 AppSwitchTile，移除各调用点分散的 AppHaptics 调用，修复部分开关漏震和重复震动
+- 为玻璃开与玻璃关两种形态补充开关震动回归测试，断言每次切换恰好触发一次 control 震动
+from :3292
+commit refs/heads/rust-local-force
+mark :3294
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796301901 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796301901 +0800
+data 184
+feat(settings): 更新实验性功能标注
+
+- 移除酷狗式状态栏歌词的实验性标注，并精简说明文字
+- 为液态玻璃 UI 添加 Beta 标注，明确其试验阶段
+from :3293
+commit refs/heads/rust-local-force
+mark :3295
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796302408 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796302408 +0800
+data 378
+feat(settings): 调整震动反馈设置分组与搜索索引顺序
+
+- 将震动反馈设置从设备组移至界面组，紧随歌词设置之后，符合用户要求的排布
+- 将桌面快捷方式设置归入应用与管理组，与主页管理同组，减少导航层级
+- 更新设置搜索索引，将震动反馈相关条目移至歌词之后，与界面组顺序一致
+from :3294
+commit refs/heads/rust-local-force
+mark :3296
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796303822 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796303822 +0800
+data 813
+fix(search): 修复页签切换时搜索结果错乱与评论空态闪现的问题
+
+- 搜索页各类型结果改为只读取本类型缓存，避免页签滑动期间误用旧类型数据导致闪现「未找到相关结果」
+- 页签切换改为在动画开始即执行类型切换，目标页签构建时即可拿到正确数据，动画结束通知因类型相同幂等跳过
+- 调整 getCachedSearchResult 取值顺序，当前关键词下按类型的活数据优先，关键词不匹配时才回落带 TTL 的快照缓存
+- 评论区新增 _initialDone 标记，首轮加载（/comment/music 与「最热」两轮请求）全部结束前不判「暂无评论」空态，避免全屏播放器首次加载时空态闪现
+- 空 hash 退化输入直接结束首轮加载并按空态渲染，避免永久转圈
+from :3295
+commit refs/heads/rust-local-force
+mark :3297
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796304629 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796304629 +0800
+data 844
+fix(renderer): 规避 Impeller 宽渐变 mediump 溢出导致的竖向条带
+
+- 新增 splitGradientStops 将宽矩形渐变拆为等宽段，每段宽不超过 200px，规避 Android Impeller 渐变 shader 坐标按 fp16 计算时溢出退化为硬边界的问题
+- 在 WordRenderer 中新增 _drawModulateGradientSegments 绘制路径，整词级渐变（中文歌词宽可达数百 px）走拆段绘制，逐字符与辉光精灵等窄矩形保持单段不变
+- 修复 lyric_sweep_fill 与 word_renderer 中两处直接使用 LinearGradient 绘制宽矩形的调用，统一走拆段路径
+- 补充 splitGradientStops 单元测试，覆盖窄矩形不分段、分段数计算、段边界颜色连续、非整除宽度及退化输入等场景
+- 更新 rendering-performance 文档，记录 Impeller 渐变矩形宽限制及拆段规避方案
+from :3296
+commit refs/heads/rust-local-force
+mark :3298
+author Little-White3110 <53994162+Little-White3110@users.noreply.github.com> 1796305424 +0800
+committer GitHub <noreply@github.com> 1796305424 +0800
+data 114
+Merge pull request #203 from Little-White3110/rust-local-two
+
+Refactor settings page and enhance theme components
+from :3288
+merge :3297
+commit refs/heads/rust-local-force
+mark :3299
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796349750 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796349750 +0800
+data 529
+fix(widget): 私人FM小部件歌名与歌手锁单行并调小字号
+
+歌名原本 maxLines=2，长标题折行后挤掉下方的歌手；上排固定 48dp
+（由播放按钮主导行高），两行标题加歌手已超出可视区。
+
+- 歌名 maxLines 2 → 1，截断交给已有的 ellipsize=end
+- 歌名 14sp → 13sp、歌手 12sp → 11sp
+- 登录引导卡标题/副标题同步 14/12sp → 13/11sp，两卡字号一致
+
+与其余三个小部件（concept_player / cover_player / music_player）的
+单行做法对齐。
+from :3298
+commit refs/heads/rust-local-force
+mark :3300
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796351349 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796351349 +0800
+data 376
+fix(settings): 社区图标缩略预览裁圆角，与其余两个图标观感统一
+
+投稿素材是自适应图标三件套，background 满版铺开、圆角由系统遮罩裁，
+直接铺进选择列表就是直角方块，和旁边自带圆角的 legacy 缩略图不是一回事。
+预览按 0.22×尺寸 裁一次圆角，实测与 legacy 底板的圆角比例一致。
+from :3299
+commit refs/heads/rust-local-force
+mark :3301
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796351972 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796351972 +0800
+data 324
+style(icon): 红底音符图标前景缩至 85%，四周留白更接近系统图标比例
+
+投稿素材的前景音符占画布 38.7% 宽，铺到桌面遮罩后几乎顶到边缘。
+前景与单色层按中心等比缩到 85%（音符宽 396→336），background 保持不变，
+桌面观感与其他两个图标一致。
+from :3300
+commit refs/heads/rust-local-force
+mark :3302
+author github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1796358343 +0000
+committer github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1796358343 +0000
+data 32
+chore: update GitHub star trend
+from :3301
+commit refs/heads/rust-local-force
+mark :3303
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796371831 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796371831 +0800
+data 60
+fix(windows): 空闲后启用液态玻璃避免启动冻结
+from :3302
+commit refs/heads/rust-local-force
+mark :3304
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796372558 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796372558 +0800
+data 49
+feat(windows): 增加极速便携版打包入口
+from :3303

@@ -325,14 +325,17 @@ class KugouProvider extends ChangeNotifier {
         _searchResultsByType.containsKey(type);
   }
 
-  /// 获取缓存中的搜索结果（可能为 null）
+  /// 获取缓存中的搜索结果（可能为 null）。
+  ///
+  /// 取值顺序：当前关键词下「按类型」的活数据优先（loadMore 合并后的最新
+  /// 结果），关键词不匹配或该类型未搜过时才回落带 TTL 的快照缓存。
   KugouSearchResult? getCachedSearchResult(String keyword, String type) {
-    final key = '$keyword:$type';
-    final entry = _searchCache[key];
-    if (entry != null && !entry.isExpired) return entry.result;
     if (_lastSearchKeyword == keyword) {
       return _searchResultsByType[type];
     }
+    final key = '$keyword:$type';
+    final entry = _searchCache[key];
+    if (entry != null && !entry.isExpired) return entry.result;
     return null;
   }
 

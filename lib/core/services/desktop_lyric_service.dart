@@ -130,6 +130,10 @@ class DesktopLyricService {
   int _statusBarFontSize = 14;
   int get statusBarFontSize => _statusBarFontSize;
 
+  /// 酷狗状态栏歌词字号档位（12/14/16/18/22 **不等距**，UI 滑块按档位
+  /// 索引映射，保证只能落在这五档上）。默认 14。
+  static const List<int> statusBarFontSizes = [12, 14, 16, 18, 22];
+
   int _statusBarPortraitWidthPercent = 30;
   int _statusBarLandscapeWidthPercent = 55;
   int get statusBarPortraitWidthPercent => _statusBarPortraitWidthPercent;
@@ -167,10 +171,11 @@ class DesktopLyricService {
     return true;
   }
 
-  Future<void> setStatusBarFontSize(int value) async {
-    if (!const [12, 14, 16, 18, 22].contains(value)) return;
+  Future<void> setStatusBarFontSize(int value, {bool persist = true}) async {
+    if (!statusBarFontSizes.contains(value)) return;
     _statusBarFontSize = value;
-    await _settings.setStatusBarOverlayFontSize(value);
+    // persist=false：拖动中只推原生预览（最多四档切换），松手才写盘。
+    if (persist) await _settings.setStatusBarOverlayFontSize(value);
     if (_enabled) await _pushConfig();
     _notify();
   }
@@ -962,6 +967,7 @@ class DesktopLyricService {
   }
 
   void _syncNativeSyncProbeInterval([bool? playing]) {
+    if (_probeCancelledForTesting) return;
     final seconds = (playing ?? _player?.isPlaying ?? false) || _screenOn
         ? 5
         : 30;
@@ -976,6 +982,22 @@ class DesktopLyricService {
       (_) => _probeNativeWindow(),
     );
   }
+
+  /// 仅供测试 teardown：取消单例的原生窗口巡检 Timer。
+  ///
+  /// 本服务是常驻单例，构造时就启动 5s/30s 周期探测（见构造函数），
+  /// 测试里 pump 设置页会触发单例初始化，而 Flutter widget 测试在结束时
+  /// 会断言无残留 Timer。业务运行时绝不调用本方法（会让原生悬浮窗
+  /// 失去自动恢复链路）。
+  void cancelNativeSyncProbeForTesting() {
+    _probeCancelledForTesting = true;
+    _nativeSyncProbe?.cancel();
+    _nativeSyncProbe = null;
+  }
+
+  /// 见 [cancelNativeSyncProbeForTesting]：取消后禁止任何路径重启，
+  /// 否则测试 teardown 期间的状态回调会重新拉起周期 Timer。
+  bool _probeCancelledForTesting = false;
 
   Future<void> _probeNativeWindow() async {
     if (_enabled) return;

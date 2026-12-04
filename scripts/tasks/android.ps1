@@ -468,6 +468,20 @@ function Get-ApkEntries([string]$Path) {
 # 未开 --obfuscate，类/函数名可检索）。用于校验 TV 代码双向不编入。
 # 注意：仅本地构建口径有效——CI release（main.yml/ci.yml）2026-11-12 起开
 # --obfuscate，那边同口径校验已改查 --split-debug-info 符号表，勿混淆。
+#
+# ⚠️ 判据必须用**只在某一侧存在**的符号，不能含有公共依赖的标识符。
+# 2026-12-03 实测（同版本 tv / lite 两包对拍）：
+#   DpadFocusable       tv=True  lite=True   ← 不能用于判别！
+#   _DpadFocusableState@ tv=True lite=True   ← 不能用于判别！
+#   TvMainShell         tv=True  lite=False  ← 可判别（TV 专属外壳）
+#   TvMenuKeyShortcuts  tv=True  lite=False  ← 可判别
+#   UsbExclusiveSection tv=False lite=True   ← 可判别（TV 已排除）
+#   _buildLyricPushSubpage tv=False lite=True ← 可判别（TV 已排除）
+# 历史教训：本函数原用 `DpadFocusable` 判「正常包不得含 TV 焦点符号」，但
+# `TvCardFocus`（lib/core/remote/tv_card_focus.dart）被 16 个页面无条件 import，
+# 其 build() 虽在 !kTvBuild 时直接 return child，AOT 仍保留类名与
+# `_DpadFocusableState@<hash>` 元数据，于是**每个正常的 lite/full 包都会误报**。
+# 且因 dpad 是普通依赖，该符号在 TV 包里同样存在，连 TV 侧正向判定也不成立。
 function Test-ApkDartSymbol {
     param([Parameter(Mandatory)][string]$Apk, [Parameter(Mandatory)][string]$Symbol, [Parameter(Mandatory)][bool]$ExpectPresent)
     Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -550,15 +564,21 @@ if ($wantTv) {
         if ($names -match 'onnxruntime')         { $problems += 'TV 包混入 onnxruntime so（3D 未排除）' }
         if ($names -match 'libtensorflowlite')   { $problems += 'TV 包混入 tflite so（端侧分离未排除）' }
         if ($names -match '^assets/stem/')       { $problems += 'TV 包混入分离模型（端侧分离未排除）' }
-        if (-not (Test-ApkDartSymbol -Apk $tvApk.FullName -Symbol 'DpadFocusable' -ExpectPresent $true))        { $problems += 'TV 包缺少 dpad 焦点符号（MD3_TV 旗标未生效）' }
+        if (-not (Test-ApkDartSymbol -Apk $tvApk.FullName -Symbol 'TvMainShell' -ExpectPresent $true))        { $problems += 'TV 包缺少 TV 专属外壳符号 TvMainShell（MD3_TV 旗标未生效）' }
+        if (-not (Test-ApkDartSymbol -Apk $tvApk.FullName -Symbol 'TvMenuKeyShortcuts' -ExpectPresent $true)) { $problems += 'TV 包缺少遥控菜单键符号 TvMenuKeyShortcuts（MD3_TV 旗标未生效）' }
         if (-not (Test-ApkDartSymbol -Apk $tvApk.FullName -Symbol 'UsbExclusiveSection' -ExpectPresent $false)) { $problems += 'TV 包混入 USB 独占设置 UI（kTvBuild 门控缺失）' }
         if (-not (Test-ApkDartSymbol -Apk $tvApk.FullName -Symbol '_buildLyricPushSubpage' -ExpectPresent $false)) { $problems += 'TV 包混入歌词推送设置子页（kTvBuild 门控缺失）' }
     }
 }
-# 正常包：不得含 TV 焦点符号
+# 正常包：不得含 TV 专属符号。
+#
+# 判据是 TvMainShell / TvMenuKeyShortcuts 这类**只在 kTvBuild 分支被引用**的类，
+# 不能用 DpadFocusable —— 它是 dpad 依赖的公共类，任何包都会编入（见上方
+# Test-ApkDartSymbol 的实测表与历史教训）。
 if ($wantLite -or $wantFull) {
     foreach ($apk in Get-ChildItem "$outDir\app-*-lite-$($BuildType).apk", "$outDir\app-*-full-$($BuildType).apk" -ErrorAction SilentlyContinue) {
-        if (-not (Test-ApkDartSymbol -Apk $apk.FullName -Symbol 'DpadFocusable' -ExpectPresent $false)) { $problems += "正常包混入 TV 焦点符号：$($apk.Name)" }
+        if (-not (Test-ApkDartSymbol -Apk $apk.FullName -Symbol 'TvMainShell' -ExpectPresent $false)) { $problems += "正常包混入 TV 专属外壳 TvMainShell：$($apk.Name)" }
+        if (-not (Test-ApkDartSymbol -Apk $apk.FullName -Symbol 'TvMenuKeyShortcuts' -ExpectPresent $false)) { $problems += "正常包混入遥控菜单键 TvMenuKeyShortcuts：$($apk.Name)" }
     }
 }
 if ($problems.Count) { $checkFailed = $true; Write-Fail "TV/符号自检：$($problems -join '；')" }

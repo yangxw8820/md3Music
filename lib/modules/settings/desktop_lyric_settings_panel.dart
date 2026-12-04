@@ -72,6 +72,7 @@ class _DesktopLyricSettingsPanelState
   double? _draggingOpacity;
   double? _draggingSungHue;
   double? _draggingUnsungHue;
+  double? _draggingStatusBarFontSize;
   double? _draggingStatusPortraitWidth;
   double? _draggingStatusLandscapeWidth;
 
@@ -109,33 +110,131 @@ class _DesktopLyricSettingsPanelState
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text('$label · ${value.round()}%'),
-          Slider(
-            min: 15,
-            max: 90,
-            divisions: 15,
-            value: value.clamp(15.0, 90.0).toDouble(),
-            label: '${value.round()}%',
-            onChanged: (next) => setState(() {
-              if (landscape) {
-                _draggingStatusLandscapeWidth = next;
-              } else {
-                _draggingStatusPortraitWidth = next;
-              }
-            }),
-            onChangeEnd: (next) {
-              setState(() {
-                if (landscape) {
-                  _draggingStatusLandscapeWidth = null;
-                } else {
-                  _draggingStatusPortraitWidth = null;
-                }
-              });
-              // ignore: discarded_futures
-              _svc.setStatusBarWidthPercent(
-                landscape: landscape,
-                percent: next.round(),
-              );
-            },
+          // kTvBuild 时 M3ESlider 会吞四方向键，必须换 RemoteSlider（P-C）
+          kTvBuild
+              ? RemoteSlider(
+                  value: value.clamp(15.0, 90.0).toDouble(),
+                  min: 15,
+                  max: 90,
+                  divisions: 15,
+                  label: '${value.round()}%',
+                  onChanged: (next) => setState(() {
+                    if (landscape) {
+                      _draggingStatusLandscapeWidth = next;
+                    } else {
+                      _draggingStatusPortraitWidth = next;
+                    }
+                  }),
+                  onChangeEnd: (next) {
+                    setState(() {
+                      if (landscape) {
+                        _draggingStatusLandscapeWidth = null;
+                      } else {
+                        _draggingStatusPortraitWidth = null;
+                      }
+                    });
+                    // ignore: discarded_futures
+                    _svc.setStatusBarWidthPercent(
+                      landscape: landscape,
+                      percent: next.round(),
+                    );
+                  },
+                )
+              : M3ESlider(
+                  decoration: _panelSliderDecoration,
+                  value: value.clamp(15.0, 90.0).toDouble(),
+                  min: 15,
+                  max: 90,
+                  divisions: 15,
+                  label: '${value.round()}%',
+                  onChanged: (next) => setState(() {
+                    if (landscape) {
+                      _draggingStatusLandscapeWidth = next;
+                    } else {
+                      _draggingStatusPortraitWidth = next;
+                    }
+                  }),
+                  onChangeEnd: (next) {
+                    setState(() {
+                      if (landscape) {
+                        _draggingStatusLandscapeWidth = null;
+                      } else {
+                        _draggingStatusPortraitWidth = null;
+                      }
+                    });
+                    // ignore: discarded_futures
+                    _svc.setStatusBarWidthPercent(
+                      landscape: landscape,
+                      percent: next.round(),
+                    );
+                  },
+                ),
+        ],
+      ),
+    );
+  }
+
+  /// 状态栏歌词字号：酷狗五档（12/14/16/18/22）**不等距**，滑块按档位索引
+  /// 取值（0–4，divisions 带节点），落点仍只能是五档之一 —— 直接拿 12–22
+  /// 等分会让滑块停在 13/15/17 这类酷狗没有的字号上。
+  Widget _buildStatusBarFontSizeSlider() {
+    final sizes = DesktopLyricService.statusBarFontSizes;
+    final draggingIndex = _draggingStatusBarFontSize?.round();
+    final index = (draggingIndex ?? sizes.indexOf(_svc.statusBarFontSize))
+        .clamp(0, sizes.length - 1)
+        .toInt();
+    final size = sizes[index];
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+      child: Row(
+        children: [
+          Expanded(
+            // kTvBuild 时 M3ESlider 会吞四方向键，必须换 RemoteSlider（P-C）
+            child: kTvBuild
+                ? RemoteSlider(
+                    value: index.toDouble(),
+                    min: 0,
+                    max: (sizes.length - 1).toDouble(),
+                    divisions: sizes.length - 1,
+                    label: '$size',
+                    onChanged: (v) {
+                      setState(() => _draggingStatusBarFontSize = v);
+                      // ignore: discarded_futures
+                      _svc.setStatusBarFontSize(sizes[v.round()], persist: false);
+                    },
+                    onChangeEnd: (v) async {
+                      setState(() => _draggingStatusBarFontSize = null);
+                      await _svc.setStatusBarFontSize(sizes[v.round()]);
+                    },
+                  )
+                : M3ESlider(
+                    decoration: _panelSliderDecoration,
+                    value: index.toDouble(),
+                    min: 0,
+                    max: (sizes.length - 1).toDouble(),
+                    divisions: sizes.length - 1,
+                    label: '$size',
+                    onChanged: (v) {
+                      setState(() => _draggingStatusBarFontSize = v);
+                      // ignore: discarded_futures
+                      _svc.setStatusBarFontSize(sizes[v.round()], persist: false);
+                    },
+                    onChangeEnd: (v) async {
+                      setState(() => _draggingStatusBarFontSize = null);
+                      await _svc.setStatusBarFontSize(sizes[v.round()]);
+                    },
+                  ),
+          ),
+          SizedBox(
+            width: 40,
+            child: Text(
+              '$size',
+              textAlign: TextAlign.end,
+              style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                    color: _cs.onSurface,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+            ),
           ),
         ],
       ),
@@ -160,6 +259,7 @@ class _DesktopLyricSettingsPanelState
             subtitle: const Text('状态栏和桌面歌词共用这个启停开关'),
             value: _svc.enabled,
             onChanged: (value) async {
+              AppHaptics.lightImpact(HapticCategory.control);
               if (value) {
                 await _svc.enable();
               } else {
@@ -168,13 +268,13 @@ class _DesktopLyricSettingsPanelState
             },
           ),
           SwitchListTile.adaptive(
-            title: const Text('酷狗式状态栏歌词（实验性）'),
+            title: const Text('酷狗式状态栏歌词'),
             subtitle: const Text(
-              '启用桌面歌词后改为顶部单行显示，不再显示桌面控制面板；'
-              '需允许悬浮窗，红魔 11 Pro+ 已取得参考窗口参数',
+              '启用桌面歌词后改为顶部单行显示，不再显示桌面控制面板；需允许悬浮窗',
             ),
             value: _svc.statusBarMode,
             onChanged: (value) async {
+              AppHaptics.lightImpact(HapticCategory.control);
               final ok = await _svc.setStatusBarMode(value);
               if (!ok && mounted) {
                 showToast('顶部窗口切换失败，请检查悬浮窗权限');
@@ -185,19 +285,8 @@ class _DesktopLyricSettingsPanelState
             ListTile(
               title: const Text('状态栏歌词字号'),
               subtitle: const Text('酷狗提供 12、14、16、18、22 五档；默认 14dp'),
-              trailing: DropdownButton<int>(
-                value: _svc.statusBarFontSize,
-                items: const [12, 14, 16, 18, 22]
-                    .map((size) => DropdownMenuItem<int>(
-                          value: size,
-                          child: Text('$size'),
-                        ))
-                    .toList(),
-                onChanged: (size) {
-                  if (size != null) _svc.setStatusBarFontSize(size);
-                },
-              ),
             ),
+            _buildStatusBarFontSizeSlider(),
             _buildStatusBarWidthSlider(
               label: '竖屏歌词宽度',
               landscape: false,

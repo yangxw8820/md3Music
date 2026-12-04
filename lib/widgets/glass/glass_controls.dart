@@ -4,6 +4,7 @@ import 'package:prism_ui/prism_ui.dart' as prism;
 
 import '../../core/glass/glass_mode.dart';
 import '../../core/glass/glass_style.dart';
+import '../../core/utils/app_haptics.dart';
 
 /// 主要页面控件适配层：玻璃开走 prism_ui，玻璃关逐像素沿用原 Material 实现。
 ///
@@ -57,13 +58,22 @@ class AppSwitchTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // 开关切换的震动统一收口在这里：调用点不必各自再发一次（发了会震两
+    // 下），也没漏发的——「有些开关没震动」的根因就是分散的手动调用。
+    // 类别 control（设置项开关）；闸门与总开关都在 AppHaptics 内。
+    final ValueChanged<bool>? handleChanged = onChanged == null
+        ? null
+        : (v) {
+            AppHaptics.lightImpact(HapticCategory.control);
+            onChanged!(v);
+          };
     if (!_glassOn()) {
       return adaptive
           ? SwitchListTile.adaptive(
               title: title,
               subtitle: subtitle,
               value: value,
-              onChanged: onChanged,
+              onChanged: handleChanged,
               secondary: secondary,
               dense: dense,
               contentPadding: contentPadding,
@@ -72,7 +82,7 @@ class AppSwitchTile extends StatelessWidget {
               title: title,
               subtitle: subtitle,
               value: value,
-              onChanged: onChanged,
+              onChanged: handleChanged,
               secondary: secondary,
               dense: dense,
               contentPadding: contentPadding,
@@ -85,7 +95,7 @@ class AppSwitchTile extends StatelessWidget {
     // （同本文件 GlassCircleButton 的既有结论），整行会变成灰块。
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onTap: onChanged == null ? null : () => onChanged!(!value),
+      onTap: handleChanged == null ? null : () => handleChanged(!value),
       child: prismThemed(
         context,
         prism.ListRow(
@@ -99,7 +109,7 @@ class AppSwitchTile extends StatelessWidget {
           leading: secondary,
           title: title,
           subtitle: subtitle,
-          trailing: prism.Switch(value: value, onChanged: onChanged),
+          trailing: prism.Switch(value: value, onChanged: handleChanged),
         ),
       ),
     );

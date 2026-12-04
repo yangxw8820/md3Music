@@ -12,6 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 // path_provider 的平台测试接口，用于隔离设置页初始化时的原生缓存目录查询。
 // ignore: depend_on_referenced_packages
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+import 'package:md3music/core/services/desktop_lyric_service.dart';
 
 class _TestPaths extends PathProviderPlatform {
   @override
@@ -20,8 +21,9 @@ class _TestPaths extends PathProviderPlatform {
 }
 
 void main() {
-  for (final width in [400.0, 900.0]) {
+    for (final width in [400.0, 900.0]) {
     testWidgets('设置三级导航进入与返回方向正确（宽 $width）', (tester) async {
+    DesktopLyricService.instance.cancelNativeSyncProbeForTesting();
       final paths = PathProviderPlatform.instance;
       PathProviderPlatform.instance = _TestPaths();
       addTearDown(() => PathProviderPlatform.instance = paths);
@@ -89,3 +91,7 @@ void main() {
     });
   }
 }
+
+
+
+

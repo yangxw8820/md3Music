@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:prism_ui/prism_ui.dart' as prism;
@@ -14,22 +16,32 @@ import '../layout/responsive_layout.dart';
 final ValueNotifier<bool> kLiquidGlassEnabled = ValueNotifier<bool>(false);
 
 bool _windowsGlassNativeFrameReady = false;
-bool _windowsGlassContentReady = false;
+bool _windowsGlassFirstScreenReady = false;
 bool? _pendingWindowsGlassEnabled;
+Timer? _windowsGlassFallbackTimer;
+Timer? _windowsGlassIdleTimer;
+Timer? _windowsGlassIdleDeadline;
+bool _windowsGlassIdleScheduled = false;
+int _windowsGlassFrameGeneration = 0;
+int _windowsGlassLastSeenGeneration = 0;
+int _windowsGlassIdleChecks = 0;
+bool _windowsGlassFrameCallbackRegistered = false;
 
 bool get _windowsGlassStartupReady =>
-    _windowsGlassNativeFrameReady && _windowsGlassContentReady;
+    _windowsGlassNativeFrameReady && _windowsGlassFirstScreenReady;
 
-/// 更新玻璃运行态。Windows 冷启动在原生首帧和发现页内容就绪前暂存用户偏好，
+/// 更新玻璃运行态。Windows 冷启动在原生首帧和首屏内容就绪前暂存用户偏好，
 /// 避免首屏捕获抢占首屏绘制与交互。
 void setLiquidGlassEnabled(bool enabled) {
   if (defaultTargetPlatform == TargetPlatform.windows &&
       !_windowsGlassStartupReady) {
     _pendingWindowsGlassEnabled = enabled;
     if (kLiquidGlassEnabled.value) kLiquidGlassEnabled.value = false;
+    _armWindowsGlassFallback();
     return;
   }
   _pendingWindowsGlassEnabled = null;
+  _cancelWindowsGlassIdleEnable();
   kLiquidGlassEnabled.value = enabled;
 }
 
@@ -43,53 +55,132 @@ void markWindowsGlassStartupReady() {
   _applyPendingWindowsGlassEnabled();
 }
 
-/// 发现页的全部初始区块进入终态并完成绘制后，记录第二道 Windows 玻璃启动门。
-void markWindowsGlassContentReady({required bool allInitialSectionsSettled}) {
-  if (!allInitialSectionsSettled ||
-      defaultTargetPlatform != TargetPlatform.windows ||
-      _windowsGlassContentReady) {
+/// 当前路由已有首屏内容并完成绘制。发现页由首个主要区块（或全部区块失败后的
+/// 终态）触发，其他一级页由主布局在首帧后触发；超时仅防止永久等待。
+void markWindowsGlassFirstScreenReady() {
+  if (defaultTargetPlatform != TargetPlatform.windows ||
+      _windowsGlassFirstScreenReady) {
     return;
   }
-  _windowsGlassContentReady = true;
+  _windowsGlassFirstScreenReady = true;
+  _windowsGlassFallbackTimer?.cancel();
+  _windowsGlassFallbackTimer = null;
   _applyPendingWindowsGlassEnabled();
+}
+
+void _armWindowsGlassFallback() {
+  if (_windowsGlassFallbackTimer != null || _windowsGlassFirstScreenReady) {
+    return;
+  }
+  _windowsGlassFallbackTimer = Timer(const Duration(seconds: 8), () {
+    // 只解除挂载等待；网络请求和页面自己的骨架状态不受影响。
+    markWindowsGlassFirstScreenReady();
+  });
 }
 
 void _applyPendingWindowsGlassEnabled() {
   if (!_windowsGlassStartupReady) return;
   final pending = _pendingWindowsGlassEnabled;
+  if (pending == null || kLiquidGlassEnabled.value == pending) return;
+  if (pending) {
+    _scheduleWindowsGlassIdleEnable();
+    return;
+  }
   _pendingWindowsGlassEnabled = null;
-  if (pending != null && kLiquidGlassEnabled.value != pending) {
+  kLiquidGlassEnabled.value = pending;
+}
+
+void _scheduleWindowsGlassIdleEnable() {
+  if (_windowsGlassIdleScheduled) return;
+  _windowsGlassIdleScheduled = true;
+  _windowsGlassFrameGeneration = 0;
+  _windowsGlassLastSeenGeneration = 0;
+  _windowsGlassIdleChecks = 0;
+  _windowsGlassIdleTimer = Timer.periodic(
+    const Duration(milliseconds: 100),
+    (_) {
+      if (_windowsGlassFrameGeneration != _windowsGlassLastSeenGeneration) {
+        _windowsGlassLastSeenGeneration = _windowsGlassFrameGeneration;
+        _windowsGlassIdleChecks = 0;
+        return;
+      }
+      _windowsGlassIdleChecks++;
+      if (_windowsGlassIdleChecks >= 7) _completeWindowsGlassIdleEnable();
+    },
+  );
+  _armWindowsGlassIdleDeadline();
+  if (!_windowsGlassFrameCallbackRegistered) {
+    _windowsGlassFrameCallbackRegistered = true;
+    WidgetsBinding.instance.addPersistentFrameCallback(_onWindowsGlassFrame);
+  }
+}
+
+void _onWindowsGlassFrame(Duration _) {
+  if (_windowsGlassIdleScheduled) _windowsGlassFrameGeneration++;
+}
+
+void _armWindowsGlassIdleDeadline() {
+  _windowsGlassIdleDeadline?.cancel();
+  _windowsGlassIdleDeadline = Timer(const Duration(seconds: 10), () {
+    _completeWindowsGlassIdleEnable();
+  });
+}
+
+void _completeWindowsGlassIdleEnable() {
+  if (!_windowsGlassIdleScheduled) return;
+  final pending = _pendingWindowsGlassEnabled;
+  _pendingWindowsGlassEnabled = null;
+  _cancelWindowsGlassIdleEnable();
+  if (pending != null && !kLiquidGlassEnabled.value) {
     kLiquidGlassEnabled.value = pending;
   }
+}
+
+void _cancelWindowsGlassIdleEnable() {
+  _windowsGlassIdleScheduled = false;
+  _windowsGlassIdleTimer?.cancel();
+  _windowsGlassIdleDeadline?.cancel();
+  _windowsGlassIdleTimer = null;
+  _windowsGlassIdleDeadline = null;
 }
 
 /// 玻璃偏好是否已开启（含 Windows 首帧提交前暂存的待生效值）。
 ///
 /// 冷启动载入悬浮播放器开关时必须读这里，而不是 [kLiquidGlassEnabled.value]：
-/// Windows 上 [setLiquidGlassEnabled] 会把偏好暂存在 `_pendingWindowsGlassEnabled`，
-/// 直到原生 `firstFrameCommitted` 信号才写入 notifier。若读 notifier，玻璃开启的
-/// 那次冷启动会拿到 false，导致「玻璃强制开悬浮播放器」失效（宿主不渲染胶囊）。
-/// 其他平台不经过暂存，本 getter 恒等于 [kLiquidGlassEnabled.value]。
+/// Windows 空闲启用前，偏好暂存在 `_pendingWindowsGlassEnabled`。
+/// 其他平台不经过暂存。
 bool get kLiquidGlassEnabledOrPending =>
     kLiquidGlassEnabled.value || (_pendingWindowsGlassEnabled ?? false);
 
 @visibleForTesting
 void resetWindowsGlassStartupGateForTesting() {
+  _windowsGlassFallbackTimer?.cancel();
+  _windowsGlassIdleTimer?.cancel();
+  _windowsGlassIdleDeadline?.cancel();
+  _windowsGlassFallbackTimer = null;
+  _windowsGlassIdleTimer = null;
+  _windowsGlassIdleDeadline = null;
+  _windowsGlassIdleScheduled = false;
+  _windowsGlassFrameGeneration = 0;
+  _windowsGlassLastSeenGeneration = 0;
+  _windowsGlassIdleChecks = 0;
+  // persistent callback 无法单独移除；保持注册，由 scheduled 开关控制计数。
   _windowsGlassNativeFrameReady = false;
-  _windowsGlassContentReady = false;
+  _windowsGlassFirstScreenReady = false;
   _pendingWindowsGlassEnabled = null;
   kLiquidGlassEnabled.value = false;
 }
 
 /// 当前构建/平台是否支持液态玻璃：Android 手机版与 Windows 桌面版，TV 排除。
 ///
-/// Windows 需等待原生 `firstFrameCommitted` 和发现页初始内容绘制完成后才挂宿主。
-/// prism 的 `LiquidGlassHost` 每帧都会同步光栅化整帧背景做采样（见 glass_layer.dart
-/// 的说明与实测数据）；Dart 的首帧回调并不代表引擎已经提交首帧，不能用它替代原生信号。
+/// Windows 先等待原生 `firstFrameCommitted` 和当前路由首屏绘制，再等连续
+/// 700ms 无新帧才一次性启用全部玻璃控件与宿主；持续动画期间由 10 秒兜底。
+/// 实测若在首屏内容/页面切换期间直接启用，prism 控件的 shader 与离屏合成会让
+/// 窗口数秒无法点击。不要只延迟 Host：各页面仍读总开关，必须同时保持 false。
+/// Dart 首帧回调也不等于引擎提交首帧，不能替代原生信号。
 ///
-/// ⚠️ Windows 冷启动的偏好必须经 [setLiquidGlassEnabled] 暂存，并由原生首帧信号
-/// 统一放行。不要直接写 notifier、按固定时长延迟，或改回只门控宿主：首帧提交
-/// 前若玻璃组件已切换到 prism 分支，仍会阻塞窗口 uncloak。
+/// ⚠️ Windows 冷启动的偏好必须经 [setLiquidGlassEnabled] 暂存，由本文件的门控
+/// 统一放行。不要直接写 notifier，或绕过空闲计时按固定时间挂载。
 ///
 /// TV 构建恒定不支持（kTvBuild 为 const，整条玻璃链路被树摇剔除）。
 /// 平台口径与全仓既有门控一致（走 [defaultTargetPlatform]，与
@@ -117,11 +208,8 @@ prism.ColorScheme prismColorSchemeFrom(BuildContext context) {
 ///
 /// **必须在真正的 Material 上下文里调用**：route 的 context 不在
 /// [prism.Theme] 内，就地取会回落库的默认浅色配色（同 glass_dialog /
-/// glass_sheet 的既有教训；glass_dropdown 的弹层过渡层就是靠这里先取好、
+/// glass_sheet 的教训；glass_dropdown 的弹层过渡层就是靠这里先取好、
 /// 再注入 route 才拿到深色档）。
-///
-/// 字体必须转发应用当前字体，否则 prism 自带的排版（AppTextStyle）中文字体
-/// 会退回系统默认，与全站不一致。
 prism.ThemeData prismThemeDataFrom(BuildContext context) {
   final textTheme = Theme.of(context).textTheme;
   return prism.ThemeData(

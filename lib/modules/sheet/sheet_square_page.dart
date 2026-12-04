@@ -8,7 +8,6 @@ import '../../core/remote/tv_scroll_region.dart';
 import '../../services/kugou_api/kugou_api_client.dart';
 import '../../services/kugou_api/kugou_models.dart';
 import '../../widgets/md3_pull_to_refresh.dart';
-import '../../widgets/md3e_loading_indicator.dart';
 import '../../widgets/tv_dropdown_menu.dart';
 import 'song_sheet_sheet.dart';
 import '../../widgets/scroll_aware_app_bar.dart';
@@ -419,7 +418,9 @@ class _SheetSquarePageState extends State<SheetSquarePage>
 
     Widget body;
     if (items.isEmpty && loading) {
-      body = const Center(child: MD3ELoadingIndicator());
+      // m3e_core 的 M3ELoadingIndicator（M3E 2025 新增，取代 indeterminate
+      // CircularProgressIndicator）。默认 constraints 即 48dp，与旧自实现同尺寸。
+      body = const Center(child: M3ELoadingIndicator());
     } else if (items.isEmpty && _errors[tab] != null) {
       body = Center(
         child: Column(
@@ -471,13 +472,22 @@ class _SheetSquarePageState extends State<SheetSquarePage>
             itemCount: items.length + (loading || (_hasMore[tab] ?? false) ? 1 : 0),
             itemBuilder: (ctx, i) {
               if (i >= items.length) {
+                // 列表尾部「加载更多」用小号（20dp）指示器，避免占满一行高度。
+                // M3ELoadingIndicator 无 size 参数，尺寸经 constraints 指定
+                //（默认 48dp）；外面那层 SizedBox 保留，防止 48dp 的固有尺寸
+                // 把行撑高。
                 return const Padding(
                   padding: EdgeInsets.all(16),
                   child: Center(
                     child: SizedBox(
                       width: 20,
                       height: 20,
-                      child: MD3ELoadingIndicator(size: 20),
+                      child: M3ELoadingIndicator(
+                        constraints: BoxConstraints.tightFor(
+                          width: 20,
+                          height: 20,
+                        ),
+                      ),
                     ),
                   ),
                 );

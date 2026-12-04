@@ -1727,25 +1727,28 @@ class WordRenderer {
           final double wordEndX = wordStartX + width;
           final (int? cr, int? cg, int? cb) = bloomAt(wordStartX);
           final (int? dr, int? dg, int? db) = bloomAt(wordEndX);
-          _gradientPaint.shader = LinearGradient(
-            colors: [
-              Color.fromRGBO(
-                cr ?? textRed,
-                cg ?? textGreen,
-                cb ?? textBlue,
-                leftAlpha,
-              ),
-              Color.fromRGBO(
-                dr ?? textRed,
-                dg ?? textGreen,
-                db ?? textBlue,
-                rightAlpha,
-              ),
-            ],
-            stops: const <double>[0.0, 1.0],
-          ).createShader(wordRect);
+          final List<Color> classicColors = <Color>[
+            Color.fromRGBO(
+              cr ?? textRed,
+              cg ?? textGreen,
+              cb ?? textBlue,
+              leftAlpha,
+            ),
+            Color.fromRGBO(
+              dr ?? textRed,
+              dg ?? textGreen,
+              db ?? textBlue,
+              rightAlpha,
+            ),
+          ];
           _gradientPaint.blendMode = BlendMode.modulate;
-          canvas.drawRect(wordRect, _gradientPaint); // src = 渐变
+          _drawModulateGradientSegments(
+            canvas,
+            _gradientPaint,
+            wordRect,
+            const <double>[0.0, 1.0],
+            classicColors,
+          ); // src = 渐变（宽矩形 Impeller 拆段）
           canvas.restore();
         }
       }
@@ -2189,13 +2192,60 @@ class WordRenderer {
         ),
       );
     }
-    _gradientPaint.shader = LinearGradient(
-      colors: sweepColors,
-      stops: ramp.stops,
-    ).createShader(wordRect);
     _gradientPaint.blendMode = BlendMode.modulate;
-    canvas.drawRect(wordRect, _gradientPaint); // src = 4 停渐变
+    _drawModulateGradientSegments(
+      canvas,
+      _gradientPaint,
+      wordRect,
+      ramp.stops,
+      sweepColors,
+    ); // src = 4 停渐变
     canvas.restore();
+  }
+
+  /// Impeller 宽渐变拆段绘制（modulate 着色，规避 mediump/fp16 溢出条带）。
+  ///
+  /// Android Impeller 的线性渐变 shader 按 mediump 算坐标，GPU 驱动普遍按
+  /// fp16 实现：渐变矩形宽 > ~256px 时 shader 内坐标溢出 fp16 上限，渐变
+  /// 退化为「两端色 + 硬边界」——观感为竖向条带（Windows 桌面驱动按 fp32
+  /// 算 mediump，不复现；见 flutter/flutter#195159，引擎修复 PR #195036
+  /// 发布前的应用侧规避）。整词 rect（中文歌词常无空格、宽可达数百 px）
+  /// 必须走本方法分段；逐字符 rect（≤ 字号上限）与辉光精灵 ramp rect
+  /// （字号级）宽度安全，保持单段 LinearGradient。
+  ///
+  /// 分段数学与单段渐变逐像素等价（见 [splitGradientStops]），窄矩形
+  /// （宽 ≤ 200px）单段，行为与改动前完全一致。
+  void _drawModulateGradientSegments(
+    Canvas canvas,
+    Paint paint,
+    Rect rect,
+    List<double> stops,
+    List<Color> colors,
+  ) {
+    final List<List<double>> segments =
+        splitGradientStops(width: rect.width, stops: stops);
+    if (segments.length == 1) {
+      paint.shader = LinearGradient(
+        colors: colors,
+        stops: segments.first,
+      ).createShader(rect);
+      canvas.drawRect(rect, paint);
+      return;
+    }
+    final double segWidth = rect.width / segments.length;
+    for (int i = 0; i < segments.length; i++) {
+      final Rect segRect = Rect.fromLTWH(
+        rect.left + i * segWidth,
+        rect.top,
+        segWidth,
+        rect.height,
+      );
+      paint.shader = LinearGradient(
+        colors: colors,
+        stops: segments[i],
+      ).createShader(segRect);
+      canvas.drawRect(segRect, paint);
+    }
   }
 
   /// v5 逐字符波浪：逐字符绘制强调字。

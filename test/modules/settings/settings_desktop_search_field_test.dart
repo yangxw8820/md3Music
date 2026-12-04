@@ -13,6 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 // path_provider 的平台测试接口，用于隔离设置页初始化时的原生缓存目录查询。
 // ignore: depend_on_referenced_packages
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+import 'package:md3music/core/services/desktop_lyric_service.dart';
 
 /// 桌面布局下设置页搜索框的显隐回归。
 ///
@@ -27,7 +28,7 @@ class _TestPaths extends PathProviderPlatform {
 }
 
 void main() {
-  Future<void> pumpSettings(
+    Future<void> pumpSettings(
     WidgetTester tester, {
     required bool desktopMode,
     required double width,
@@ -63,6 +64,7 @@ void main() {
 
   group('桌面布局下的设置页搜索框', () {
     testWidgets('桌面布局关闭时：显示搜索框', (tester) async {
+    DesktopLyricService.instance.cancelNativeSyncProbeForTesting();
       await pumpSettings(tester, desktopMode: false, width: 900);
       expect(
         searchBox(),
@@ -72,6 +74,7 @@ void main() {
     });
 
     testWidgets('桌面布局开启时：隐藏搜索框', (tester) async {
+    DesktopLyricService.instance.cancelNativeSyncProbeForTesting();
       await pumpSettings(tester, desktopMode: true, width: 1400);
       expect(
         searchBox(),
@@ -142,3 +145,7 @@ void main() {
     });
   });
 }
+
+
+
+

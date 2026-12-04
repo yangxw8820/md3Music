@@ -1,6 +1,7 @@
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:dpad/dpad.dart';
 import 'package:flutter/material.dart';
+import 'package:m3e_core/m3e_core.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
@@ -11,7 +12,6 @@ import '../../data/models/song.dart';
 import '../../services/kugou_api/kugou_api_client.dart';
 import '../../services/kugou_api/kugou_models.dart';
 import '../../widgets/glass/glass_sheet.dart';
-import '../../widgets/md3e_loading_indicator.dart';
 
 /// 曲谱类型：1 吉他 / 2 尤克里里 / 3 钢琴 / 4 简谱。
 const _kInstruments = <int, String>{1: '吉他', 2: '尤克里里', 3: '钢琴', 4: '简谱'};
@@ -199,7 +199,9 @@ class _SongSheetViewState extends State<SongSheetView> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const MD3ELoadingIndicator(),
+            // m3e_core 的 M3ELoadingIndicator（M3E 2025 新增，取代
+            // indeterminate CircularProgressIndicator）；默认 48dp。
+            const M3ELoadingIndicator(),
             const SizedBox(height: 12),
             Text('曲谱加载中…',
                 style: textTheme.bodySmall
@@ -525,7 +527,7 @@ class _SheetRenderPageState extends State<SheetRenderPage> {
         children: [
           WebViewWidget(controller: _controller),
           if (_loading)
-            const Center(child: MD3ELoadingIndicator()),
+            const Center(child: M3ELoadingIndicator()),
         ],
       ),
     );

@@ -398,4 +398,92 @@ void main() {
       expect(sweepAlphaAt(10, 0, 10), closeTo(0.5, 1e-9));
     });
   });
+
+  group('splitGradientStops —— Impeller 宽渐变拆段（mediump 溢出规避）', () {
+    const stops = <double>[0.0, 0.25, 0.5, 0.75, 1.0];
+
+    test('窄矩形不分段：返回单段且 stops 原样', () {
+      final segs = splitGradientStops(width: 150, stops: stops);
+      expect(segs.length, 1);
+      expect(segs.first, stops);
+    });
+
+    test('宽矩形分段数 = ceil(width/200)，每段 stops 按段重映射', () {
+      final segs = splitGradientStops(width: 400, stops: stops);
+      expect(segs.length, 2);
+      // 段 1：shift=0、scale=0.5 → [0, 0.5, 1, clamp(1.5→1), 1]
+      expect(segs[0][0], 0.0);
+      expect(segs[0][1], closeTo(0.5, 1e-9));
+      expect(segs[0][2], closeTo(1.0, 1e-9));
+      expect(segs[0][3], 1.0); // 全局 0.75 → 局部 1.5 → clamp 1
+      expect(segs[0][4], 1.0);
+      // 段 2：shift=0.5、scale=0.5 → [clamp(-1→0), clamp(-0.5→0), 0, 0.5, 1]
+      expect(segs[1][0], 0.0); // 全局 0 → 局部 -1 → clamp 0
+      expect(segs[1][1], closeTo(0.0, 1e-9)); // 全局 0.25 → 局部 -0.5 → clamp 0
+      expect(segs[1][2], closeTo(0.0, 1e-9)); // 全局 0.5 → 局部 0（段边界）
+      expect(segs[1][3], closeTo(0.5, 1e-9)); // 全局 0.75 → 局部 0.5
+      expect(segs[1][4], 1.0);
+    });
+
+    test('段边界颜色连续：边界全局值在前段为局部 1、在后段为局部 0', () {
+      final segs = splitGradientStops(
+        width: 500,
+        stops: const <double>[0.0, 0.4, 1.0],
+      );
+      expect(segs.length, 3);
+      // 边界全局值 = 200/500 = 0.4：段 1 局部 1.0、段 2 局部 0.0（同一全局值）
+      expect(segs[0].last, closeTo(1.0, 1e-9));
+      expect(segs[1].first, closeTo(0.0, 1e-9));
+      expect(segs[1].last, closeTo(1.0, 1e-9));
+      expect(segs[2].first, closeTo(0.0, 1e-9));
+    });
+
+    test('首段首停 = 0、末段末停 = 1（全局端点完整覆盖）', () {
+      final segs = splitGradientStops(width: 700, stops: stops);
+      expect(segs.length, 4);
+      expect(segs.first.first, 0.0);
+      expect(segs.last.last, 1.0);
+    });
+
+    test('重映射公式独立复算一致（等宽段，数学等价单段渐变）', () {
+      const width = 450.0;
+      const maxSeg = 200.0;
+      final segs = splitGradientStops(width: width, stops: stops);
+      expect(segs.length, (width / maxSeg).ceil());
+      final int n = segs.length;
+      for (int i = 0; i < n; i++) {
+        final double shift = i / n;
+        final double scale = 1 / n;
+        for (int s = 0; s < stops.length; s++) {
+          expect(
+            segs[i][s],
+            closeTo(((stops[s] - shift) / scale).clamp(0.0, 1.0), 1e-9),
+          );
+        }
+      }
+    });
+
+    test('非整除宽度（401px → 3 等宽段）段宽 ≤ 200 且与绘制几何一致', () {
+      const width = 401.0;
+      final segs = splitGradientStops(width: width, stops: stops);
+      expect(segs.length, 3);
+      // 绘制侧每段矩形宽 = width / n（helper 同口径），必须 ≤ 200
+      expect(width / segs.length, lessThanOrEqualTo(200));
+      // 段 2 覆盖全局 [1/3, 2/3]：全局 0.5 → 局部 0.5
+      expect(segs[1][2], closeTo(0.5, 1e-9));
+      // 段 3 覆盖全局 [2/3, 1]：全局 1 → 局部 1
+      expect(segs[2][4], 1.0);
+    });
+
+    test('退化输入（非有限宽 / 非法 stops）不分段、不抛', () {
+      expect(splitGradientStops(width: double.nan, stops: stops).length, 1);
+      expect(splitGradientStops(width: -5, stops: stops).length, 1);
+      expect(
+        splitGradientStops(
+                width: 400, stops: const <double>[0.0, double.nan, 1.0])
+            .length,
+        1,
+      );
+    });
+  });
 }

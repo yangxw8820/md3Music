@@ -321,6 +321,8 @@ class _DiscoverPageState extends State<DiscoverPage>
     return request.whenComplete(() {
       if (!mounted || !_loadingSections.contains(section)) return;
       setState(() => _loadingSections.remove(section));
+      // 首个区块到达即可在帧末发出首屏信号，不必等全部慢请求结束。
+      _markWindowsGlassContentReadyAfterPaint();
     });
   }
 
@@ -329,9 +331,10 @@ class _DiscoverPageState extends State<DiscoverPage>
     _windowsGlassContentReadyScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      markWindowsGlassContentReady(
-        allInitialSectionsSettled: !_isLoading && _loadingSections.isEmpty,
-      );
+      final settled = !_isLoading && _loadingSections.isEmpty;
+      if (_hasAnySectionData || settled) {
+        markWindowsGlassFirstScreenReady();
+      }
       _windowsGlassContentReadyScheduled = false;
     });
   }

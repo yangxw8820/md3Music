@@ -54,6 +54,9 @@ param(
     [switch]$PackageOnly,
     [ValidatePattern('^[0-9][0-9A-Za-z.+-]*$')]
     [string]$PackageVersion = '',
+    # 仅供 windows-fast 等包装任务区分产物；正式 windows/CI 保持默认文件名。
+    [ValidatePattern('^[A-Za-z0-9._-]+$')]
+    [string]$PackageLabel = '',
     [switch]$NoPause
 )
 
@@ -504,7 +507,8 @@ if (-not [System.IO.Path]::IsPathRooted($OutDir)) { $OutDir = Join-Path $RepoRoo
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $version = if ($PackageVersion) { $PackageVersion } else { Get-PubspecVersion }
 if ($version -notmatch '^[0-9][0-9A-Za-z.+-]*$') { throw "无效打包版本号：$version" }
-$zip = Join-Path $OutDir "md3music-windows-$version.zip"
+$packageSuffix = if ($PackageLabel) { "-$PackageLabel" } else { '' }
+$zip = Join-Path $OutDir "md3music-windows-$version$packageSuffix.zip"
 $stageRoot = [System.IO.Path]::GetFullPath((Join-Path $RepoRoot 'tmp'))
 $stageDir = [System.IO.Path]::GetFullPath((Join-Path $stageRoot "md3music-portable-$version-$PID"))
 if (-not $stageDir.StartsWith($stageRoot + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)) {

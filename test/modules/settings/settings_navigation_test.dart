@@ -97,7 +97,7 @@ void main() {
       expect(category.subpageNamed(null), isNull);
     });
 
-    test('旧扩展点 record 转换后无子页、无置顶内容', () {
+    test('旧扩展点 record 转换后无子页、无置顶内容、默认归 app 组', () {
       final category = settingsCategoryFromLegacy(
         ('示例分类', Icons.download_outlined, (_) => const SizedBox.shrink()),
       );
@@ -105,6 +105,14 @@ void main() {
       expect(category.hasSubpages, isFalse);
       expect(category.leading, isNull);
       expect(category.subpageNamed('任意'), isNull);
+      expect(category.group, SettingsGroup.app);
+    });
+
+    test('SettingsGroup 覆盖四个分组且标签非空', () {
+      expect(SettingsGroup.values, hasLength(4));
+      for (final group in SettingsGroup.values) {
+        expect(group.label, isNotEmpty);
+      }
     });
   });
 }

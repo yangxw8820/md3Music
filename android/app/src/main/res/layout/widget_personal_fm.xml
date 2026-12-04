@@ -115,14 +115,17 @@
                                 android:layout_weight="1"
                                 android:orientation="vertical">
 
+                                <!-- 歌名锁一行：上排固定 48dp（播放按钮主导行高），
+                                     标题折第二行会把歌手挤出可视区，歌手本身也只剩
+                                     一行预算。截断交给 ellipsize，不换行。 -->
                                 <TextView
                                     android:id="@+id/fm_title"
                                     android:layout_width="match_parent"
                                     android:layout_height="wrap_content"
                                     android:text="@string/fm_default_title"
-                                    android:textSize="14sp"
+                                    android:textSize="13sp"
                                     android:fontFamily="sans-serif-medium"
-                                    android:maxLines="2"
+                                    android:maxLines="1"
                                     android:ellipsize="end" />
 
                                 <TextView
@@ -130,7 +133,7 @@
                                     android:layout_width="match_parent"
                                     android:layout_height="wrap_content"
                                     android:layout_marginTop="3dp"
-                                    android:textSize="12sp"
+                                    android:textSize="11sp"
                                     android:maxLines="1"
                                     android:ellipsize="end"
                                     android:visibility="gone" />
@@ -400,7 +403,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:text="@string/fm_login_title"
-                android:textSize="14sp"
+                android:textSize="13sp"
                 android:fontFamily="sans-serif-medium"
                 android:maxLines="1"
                 android:ellipsize="end" />
@@ -411,7 +414,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
                 android:text="@string/fm_login_subtitle"
-                android:textSize="12sp"
+                android:textSize="11sp"
                 android:maxLines="1"
                 android:ellipsize="end" />
         </LinearLayout>
