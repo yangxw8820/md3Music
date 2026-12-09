@@ -100,6 +100,16 @@ class SettingsRepository {
   static const String _keyQualityWifi = 'settings_default_quality_wifi';
   static const String _keyQualityMobile = 'settings_default_quality_mobile';
   static const String _keyCacheSize = 'settings_cache_size';
+  // 缓存上限（MB）：图片与歌曲各自独立配额，超限按最近使用时间淘汰。
+  // 旧的 _keyCacheSize 是历史预留键（默认 500，从未被读取过），不复用，
+  // 避免老版本「清除缓存」写入的 0 变成「上限 0」。
+  static const String _keyImageCacheCapMb = 'settings_image_cache_cap_mb';
+  static const String _keySongCacheCapMb = 'settings_song_cache_cap_mb';
+  static const int defaultImageCacheCapMb = 300;
+  static const int defaultSongCacheCapMb = 1024;
+  /// 最小档位为 0：表示**不使用该类缓存**（关闭后不再写入，已有缓存立即清空）。
+  static const int minCacheCapMb = 0;
+  static const int maxCacheCapMb = 8192;
   // 「启动时自动播放」三件套：总开关 / 播放内容 / 是否连带推起播放页。
   // 默认总开关关（不改启动行为）、播放内容为「继续上次播放」、推页开
   // （一旦用户主动开了总开关，意图就是「进 App 就在听」，直接落在播放页
@@ -591,6 +601,36 @@ class SettingsRepository {
   Future<void> setCacheSize(int sizeMb) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setInt(_keyCacheSize, sizeMb);
+  }
+
+  /// 图片缓存上限（MB）。未设置时用 [defaultImageCacheCapMb]；0 = 不使用图片缓存。
+  Future<int> getImageCacheCapMb() async {
+    final prefs = await SharedPreferences.getInstance();
+    return (prefs.getInt(_keyImageCacheCapMb) ?? defaultImageCacheCapMb)
+        .clamp(minCacheCapMb, maxCacheCapMb);
+  }
+
+  Future<void> setImageCacheCapMb(int sizeMb) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(
+      _keyImageCacheCapMb,
+      sizeMb.clamp(minCacheCapMb, maxCacheCapMb),
+    );
+  }
+
+  /// 在线歌曲「边听边存」上限（MB）。未设置时用 [defaultSongCacheCapMb]；0 = 不使用歌曲缓存。
+  Future<int> getSongCacheCapMb() async {
+    final prefs = await SharedPreferences.getInstance();
+    return (prefs.getInt(_keySongCacheCapMb) ?? defaultSongCacheCapMb)
+        .clamp(minCacheCapMb, maxCacheCapMb);
+  }
+
+  Future<void> setSongCacheCapMb(int sizeMb) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(
+      _keySongCacheCapMb,
+      sizeMb.clamp(minCacheCapMb, maxCacheCapMb),
+    );
   }
 
   Future<bool> getAutoPlay() async {

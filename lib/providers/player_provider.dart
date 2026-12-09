@@ -47,6 +47,7 @@ import '../core/services/remote/playback_headers.dart';
 import '../core/services/remote/remote_download_cache.dart';
 import '../core/services/remote/remote_storage_config.dart';
 import '../core/services/remote/remote_storage_repository.dart';
+import '../core/services/song_stream_cache.dart';
 import '../core/services/viper_master_service.dart';
 import '../data/models/song.dart';
 import '../modules/player/comments_view.dart';
@@ -4216,12 +4217,19 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     _updatePosition(_audioService?.position ?? Duration.zero);
     _recordHistory(song);
     if (song.isOnline && (song.url?.isNotEmpty ?? false)) {
+      // 交叉淡化接管后同样登记「在播缓存键」：此路径不经过 _setUrlAndPlay，
+      // 不登记的话清理缓存可能把刚接管的那首歌删掉。
+      SongStreamCacheService.instance.setPlayingKey(
+        SongStreamCacheService.cacheKeyFor(url: song.url!),
+      );
       // 可选扩展：播放源开始后回调（默认关闭）
       PlayerProvider.onPlaybackSourceStarted?.call(
         song,
         quality ?? _audioQuality.value,
         song.url!,
       );
+    } else {
+      SongStreamCacheService.instance.setPlayingKey(null);
     }
     _updateNotification();
     // 用防抖保存而不是立即 _saveState()：这一帧本来就要跑 UI 重建 + 封面取色，
@@ -4427,6 +4435,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     // 一起听房主：房间歌单外的曲目交由守卫拦截（本地队列播放不走此入口）
     if (onRoomOwnerInterceptPlayback?.call(song) ?? false) return;
     _resetAbnormalRetry();
+
+    // 预热「边听边存」代理：本入口用 `_createAudioSource`（同步取 URL）装载，
+    // 必须先把回环服务器与缓存目录准备好，首次播放才能走缓存链路。
+    await SongStreamCacheService.instance.prepare();
+    if (!_isPlaybackRequestCurrent(request)) return;
 
     // 可选扩展：播放前解析本地已持久化的音频（默认关闭，由宿主注入）
     String? cachedPath;
@@ -5252,6 +5265,36 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   }) async {
     final request = playbackRequest ?? _issuePlaybackRequest();
     final song = _currentSong;
+    // 「边听边存」：把在线歌曲的 CDN 直链改写到本地回环代理（命中完整缓存时
+    // 直接给 file://）。只改传给播放器的 URL，`song.url` 保持真实直链——
+    // 通知栏、一起听同步、DLNA 投屏读的仍是原地址。
+    final originalUrl = url;
+    var effectiveUrl = url;
+    if (song != null &&
+        song.isOnline &&
+        !SongStreamCacheService.isProxyUrl(url)) {
+      final rewritten = SongStreamCacheService.instance.rewritePlaybackUrl(
+        url: url,
+      );
+      if (rewritten != null && rewritten.isNotEmpty) {
+        effectiveUrl = rewritten;
+      }
+    }
+    // 响度缓存以「真实直链」为键：URL 被改写成代理地址或本地缓存路径后，
+    // 拿改写后的 URL 查不到值，这里回退到 song.url。
+    final loudnessLookupUrl =
+        (SongStreamCacheService.isProxyUrl(originalUrl) ||
+            originalUrl.startsWith('file:'))
+        ? (song?.url ?? originalUrl)
+        : originalUrl;
+    final cachedLoudness = loudnessForUrl(loudnessLookupUrl);
+    // 告诉缓存服务「当前播的是哪一条」：命中完整缓存时不走写手，
+    // 只有这个标记能保证清理/降上限时不会删掉正在播的文件。
+    SongStreamCacheService.instance.setPlayingKey(
+      song != null && song.isOnline
+          ? SongStreamCacheService.cacheKeyFromPlaybackUrl(effectiveUrl)
+          : null,
+    );
     if (_audioService == null) {
       _logPlaybackEvent(
         'load.end',
@@ -5327,9 +5370,13 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       if (!_isPlaybackRequestCurrent(request)) return false;
       final loaded = await _runAudioSourceLoad(
         () => _audioService!.setUrl(
-          url,
-          loudnessLufs: _currentSong?.loudnessLufs,
-          loudnessPeakDb: _currentSong?.loudnessPeakDb,
+          effectiveUrl,
+          // 响度按「真实直链」查：URL 改写成代理地址后，AudioService 内部
+          // 以 URL 为键的回退查询会失效，这里显式把值带下去。
+          loudnessLufs:
+              _currentSong?.loudnessLufs ?? cachedLoudness?.lufs,
+          loudnessPeakDb:
+              _currentSong?.loudnessPeakDb ?? cachedLoudness?.peak,
           initialPosition: seekTo,
           tag: mediaTag,
         ),
@@ -7908,7 +7955,12 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
           ? null
           : Uri.file(cached).toString();
     }
-    if (song.isOnline) return song.url;
+    if (song.isOnline) {
+      // 预热边听边存代理：URL 改写是同步的（AudioSource 构造需要服务已就绪），
+      // 这里 await 一次可确保首次播放也走缓存；失败时 rewrite 原样返回。
+      await SongStreamCacheService.instance.prepare();
+      return resolvePlaybackUrlForSource(song);
+    }
     final raw = song.localPath;
     if (raw == null || raw.isEmpty) return null;
     // 非 content:// 协议：直接当本地路径用（兼容旧的绝对路径/SMB 路径等）
@@ -8324,12 +8376,20 @@ class AudioServiceLoader {
 
 /// 选择「流式 source」使用的播放 URL（纯逻辑，便于单测回归）。
 ///
-/// - 在线歌曲 / WebDAV：直接用 `song.url` 流式播放
-///   （WebDAV 的 `localPath` 无意义，为空会得到空 URL 导致播放失败）；
+/// - 在线歌曲：优先命中「边听边存」缓存（`file://`），否则改写为本地回环代理
+///   URL，由代理边转发边写盘；代理未就绪（Web/启动极早期/单测）时原样返回，
+///   播放行为与改造前完全一致；
+/// - WebDAV：直接用 `song.url` 流式播放
+///   （`localPath` 无意义，为空会得到空 URL 导致播放失败）；
 /// - 本地 / FTP：优先已下载的本地路径 `localPath`，回退 `song.url`。
 @visibleForTesting
 String? resolvePlaybackUrlForSource(Song song) {
-  return song.isOnline || song.remoteType == SongRemoteType.webdav
+  if (song.isOnline) {
+    return SongStreamCacheService.instance
+            .rewritePlaybackUrl(url: song.url) ??
+        song.url;
+  }
+  return song.remoteType == SongRemoteType.webdav
       ? song.url
       : song.localPath ?? song.url;
 }
