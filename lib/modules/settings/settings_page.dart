@@ -361,7 +361,6 @@ class _SettingsPageState extends State<SettingsPage>
   // 缓存占用快照（总量 / 图片 / 歌曲 / 其他）与两个上限
   CacheUsage _cacheUsage = const CacheUsage();
   bool _cacheUsageLoading = false;
-  int _imageCacheCapMb = SettingsRepository.defaultImageCacheCapMb;
   int _songCacheCapMb = SettingsRepository.defaultSongCacheCapMb;
   // 魅族 Flyme 状态栏歌词：仅 Flyme 设备显示（原生把歌词贴到媒体通知 tickerText 上）
   bool _flymeStatusBarLyricEnabled = false;
@@ -910,7 +909,6 @@ class _SettingsPageState extends State<SettingsPage>
     final depthCacheBytes = await DepthCoverService.instance.cache
         .cacheSizeBytes();
     // 缓存上限（图片 / 歌曲各自独立配额）
-    final imageCacheCapMb = await _settingsRepository.getImageCacheCapMb();
     final songCacheCapMb = await _settingsRepository.getSongCacheCapMb();
     // 读取锁屏歌词开关
     final lockScreenLyricEnabled = await _settingsRepository
@@ -1110,7 +1108,6 @@ class _SettingsPageState extends State<SettingsPage>
       _coverShadowStrength = coverShadowStrength;
       _depthCoverNeuralInpaint = depthCoverNeuralInpaint;
       _depthCacheBytes = depthCacheBytes;
-      _imageCacheCapMb = imageCacheCapMb;
       _songCacheCapMb = songCacheCapMb;
       // 同步全局开关信号（播放页若在场即时响应；播放页 host 首次加载也读它）
       DepthCoverService.enabledSignal.value = depthCoverEnabled;
@@ -1207,20 +1204,6 @@ class _SettingsPageState extends State<SettingsPage>
       debugPrint('[SettingsPage] 统计缓存占用失败：$error');
       if (mounted) setState(() => _cacheUsageLoading = false);
     }
-  }
-
-  /// 写入图片上限并立即生效；0 = 不使用图片缓存（清空）。
-  Future<void> _applyImageCacheCap(int sizeMb) async {
-    await _settingsRepository.setImageCacheCapMb(sizeMb);
-    if (sizeMb <= 0) {
-      await CacheUsageService.instance.clearImageCache();
-      if (mounted) showToast('已关闭图片缓存并清空');
-    } else {
-      await CacheUsageService.instance.pruneImageCache(
-        sizeMb * CacheUsageService.bytesPerMb,
-      );
-    }
-    await _refreshCacheUsage();
   }
 
   /// 写入歌曲上限并立即生效；0 = 不使用歌曲缓存（关闭代理 + 清空）。
@@ -7742,15 +7725,6 @@ class _SettingsPageState extends State<SettingsPage>
         _buildGroupLabel('缓存占用', colorScheme, first: true),
         _buildCacheUsageCard(colorScheme),
         _buildGroupLabel('缓存上限', colorScheme),
-        _buildCacheCapSlider(
-          colorScheme,
-          // search: 图片 缓存 上限 上限大小 关闭 不使用
-          title: '图片缓存上限',
-          subtitle: '封面、歌手图等网络图片；超出后清理最久未使用的（0 = 不使用）',
-          valueMb: _imageCacheCapMb,
-          onChanged: (value) => setState(() => _imageCacheCapMb = value),
-          onChangeEnd: _applyImageCacheCap,
-        ),
         _buildCacheCapSlider(
           colorScheme,
           // search: 歌曲 缓存 上限 边听边存 关闭 不使用
