@@ -22,12 +22,21 @@ class AlbumFavoriteButton extends StatefulWidget {
     super.key,
     required this.album,
     this.size = 44,
+    this.builder,
   });
 
   final Album album;
 
   /// 触控盒边长。默认 44，与 [SongListItem] 的心形按钮一致。
   final double size;
+
+  /// 自定义外观：宿主可把它画成大卡片里的整段操作条。
+  /// 提供后不再使用默认的 44dp 图标按钮外观，收藏状态与切换逻辑仍由本组件持有。
+  final Widget Function(
+    BuildContext context,
+    bool collected,
+    VoidCallback onToggle,
+  )? builder;
 
   @override
   State<AlbumFavoriteButton> createState() => _AlbumFavoriteButtonState();
@@ -184,6 +193,20 @@ class _AlbumFavoriteButtonState extends State<AlbumFavoriteButton> {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final builder = widget.builder;
+    if (builder != null) {
+      // builder 段内是 InkWell 自绘按钮，自己也会生成 semantics 节点；
+      // 这里用 excludeSemantics 收成一个停点（label + 动作都在外层），
+      // 否则读屏会在同一颗心上停两次、且第一次只有名字没有动作。
+      return Semantics(
+        container: true,
+        button: true,
+        label: _collected ? '取消收藏' : '收藏',
+        onTap: _toggle,
+        excludeSemantics: true,
+        child: builder(context, _collected, _toggle),
+      );
+    }
     // 未读完缓存前只占位，不画错误状态（避免闪一下空心再变实心）。
     final icon = !_loaded
         ? Icons.favorite_border

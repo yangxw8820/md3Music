@@ -121,7 +121,7 @@ void main() {
   });
 }
 
-Widget _entryPage(String id) => Scaffold(
+Widget _entryPage(String id, int activationCount) => Scaffold(
   body: Center(
     child: Column(
       mainAxisSize: MainAxisSize.min,

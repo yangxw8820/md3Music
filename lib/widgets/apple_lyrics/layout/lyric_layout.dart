@@ -6,6 +6,7 @@ import 'package:md3music/core/services/windows_default_font.dart';
 import 'package:md3music/core/utils/lyric_wrap_plan.dart';
 import 'package:md3music/widgets/apple_lyrics/models/lyric_line.dart';
 import 'lyric_preferences.dart';
+import 'lyric_ruby_layout.dart';
 
 /// Apple Music 风格歌词布局常量
 ///
@@ -127,6 +128,133 @@ class LyricLayout {
       ? mainLineHeight
       : mainLineHeight + (rowCount - 1) * mainLineHeight * wrapLineHeightFactor;
 
+  /// 该行注音带追加的高度（P2-1）。无注音 → 0。
+  ///
+  /// 返回值是**逐视觉行带高之和**（换行行各自上方都可能有一条注音带），
+  /// 调用方把它加在 [lineHeightForRows] 的结果上；绘制侧必须用同一套
+  /// `LyricRubyLayout.rowBodyTops` 逐行下移正文，否则会压住注音。
+  ///
+  /// [rowStarts] / [rowCount] 来自换行计划；不传时按单视觉行处理
+  /// （LRC / 纯文本 / 未换行的 KRC 行都是这种）。
+  static double rubyBandHeight(
+    LyricLine line,
+    double fontSize, {
+    List<int>? rowStarts,
+    int rowCount = 1,
+  }) {
+    if (!LyricRubyLayout.lineHasRuby(line)) return 0;
+    if (rowCount <= 1 || rowStarts == null) {
+      return LyricRubyLayout.bandHeightForLine(line, fontSize);
+    }
+    return LyricRubyLayout.totalBandForPlan(
+      words: line.words,
+      rowStarts: rowStarts,
+      rowCount: rowCount,
+      mainFontSize: fontSize,
+    );
+  }
+
+  /// 该行句子的逐字音译带追加高度（P2-2）。无逐字音译 → 0。
+  ///
+  /// 与 [rubyBandHeight] 同款口径：逐视觉行累加。
+  ///
+  /// [availableWidth] 传入时按该宽度**词级贪心换行**后累加（罗马音常比
+  /// 原文长，不换行会超出屏幕右缘）；为 null 时每视觉行恒一档（旧口径，
+  /// 仅供不感知宽度的调用方与既有测试使用）。
+  static double pronunciationBandHeight(
+    LyricLine line,
+    double fontSize, {
+    List<int>? rowStarts,
+    int rowCount = 1,
+    double? availableWidth,
+  }) {
+    if (!LyricRubyLayout.lineHasPronunciation(line)) return 0;
+    if (availableWidth != null && availableWidth > 0 && rowStarts != null) {
+      return LyricRubyLayout.wrappedPronunciationBandHeightForPlan(
+        words: line.words,
+        rowStarts: rowStarts,
+        rowCount: rowCount,
+        mainFontSize: fontSize,
+        availableWidth: availableWidth,
+      );
+    }
+    if (rowCount <= 1 || rowStarts == null) {
+      return LyricRubyLayout.pronunciationBandHeightForLine(line, fontSize);
+    }
+    return LyricRubyLayout.totalPronunciationBandForPlan(
+      words: line.words,
+      rowStarts: rowStarts,
+      rowCount: rowCount,
+      mainFontSize: fontSize,
+    );
+  }
+
+  /// 该行**逐字音译带为后续行额外预留**的高度（P2-2，≥0）。无逐字音译 → 0。
+  ///
+  /// 与 [pronunciationBandHeight]（带自身高度，绘制用）并列：本函数给出的是
+  /// 「带块超出本行行盒尾随留白」的那截，是唯一应当进入行高预算 / 续行让位 /
+  /// 间奏占位锚点的量（见 [LyricRubyLayout.pronunciationAdvance]）。
+  ///
+  /// [mainLineHeight] 必须与行高测量同源（`fontSize × lineHeight`）：主行与
+  /// 换行行的行盒高不同、可容纳的留白也不同，逐行各算各的。
+  static double pronunciationAdvanceHeight(
+    LyricLine line,
+    double fontSize, {
+    List<int>? rowStarts,
+    int rowCount = 1,
+    double? availableWidth,
+    required double mainLineHeight,
+  }) {
+    if (!LyricRubyLayout.lineHasPronunciation(line)) return 0;
+    if (availableWidth == null || availableWidth <= 0 || rowStarts == null) {
+      // 不感知宽度：单条带行（旧口径调用方）
+      return LyricRubyLayout.pronunciationAdvance(
+        mainFontSize: fontSize,
+        rowHeight: mainLineHeight,
+        nextRowHeight: mainLineHeight,
+        bandRows: 1,
+      );
+    }
+    return LyricRubyLayout.wrappedPronunciationAdvanceForPlan(
+      words: line.words,
+      rowStarts: rowStarts,
+      rowCount: rowCount,
+      mainFontSize: fontSize,
+      mainLineHeight: mainLineHeight,
+      availableWidth: availableWidth,
+    );
+  }
+
+  /// 该行音译带**伸出本行行盒底**的可见高度（间奏占位让位口径）。
+  ///
+  /// 与 [pronunciationAdvanceHeight]（行高预算，可借用下一行无墨区）不同：
+  /// 间奏占位行是一整块会画圆点的区域，带伸出行盒底多少就得让开多少。
+  static double pronunciationProtrusionHeight(
+    LyricLine line,
+    double fontSize, {
+    List<int>? rowStarts,
+    int rowCount = 1,
+    double? availableWidth,
+    required double mainLineHeight,
+  }) {
+    if (!LyricRubyLayout.lineHasPronunciation(line)) return 0;
+    if (availableWidth == null || availableWidth <= 0 || rowStarts == null) {
+      return LyricRubyLayout.pronunciationProtrusion(
+        mainFontSize: fontSize,
+        rowHeight: mainLineHeight,
+        bandRows: 1,
+      );
+    }
+    return LyricRubyLayout.wrappedPronunciationProtrusionForPlan(
+      words: line.words,
+      rowStarts: rowStarts,
+      rowCount: rowCount,
+      mainFontSize: fontSize,
+      mainLineHeight: mainLineHeight,
+      availableWidth: availableWidth,
+    );
+  }
+
   /// 主行测量样式：必须与各 renderer 绘制主行时用的样式逐字段一致，
   /// 否则测出的断点与画出的断点会岔开。颜色不参与宽度，故不带 color。
   static TextStyle mainStyle(double fontSize) => TextStyle(
@@ -214,7 +342,21 @@ class LyricLayout {
       maxWidth,
       balanced: LyricPreferences.instance.lineBalance,
     );
-    double mainHeight = lineHeightForRows(mainLineHeight, plan.rowCount);
+    // P2-1：注音带（逐视觉行累加，不传计划时按单行处理）
+    // P2-2：逐字音译带同样逐视觉行累加（音译在正文下方）
+    double mainHeight = lineHeightForRows(mainLineHeight, plan.rowCount) +
+        rubyBandHeight(
+          line,
+          fontSize,
+          rowStarts: plan.rowStarts,
+          rowCount: plan.rowCount,
+        ) +
+        pronunciationBandHeight(
+          line,
+          fontSize,
+          rowStarts: plan.rowStarts,
+          rowCount: plan.rowCount,
+        );
 
     // 副行高度：按 displayMode 预留翻译或罗马音（与 renderer 绘制逻辑对齐——
     // 只音译无翻译的歌（粤语等）罗马音同样预留空间，否则副行会与下一行重叠）。
@@ -231,12 +373,17 @@ class LyricLayout {
 
   // ============== 副行（翻译） ==============
 
-  /// 副行（翻译）字号：`max(0.7em, 可读下限)`
+  /// 副行（翻译）字号：`max(0.7em, 可读下限) × 整体字号缩放比`
   ///
   /// 0.7em 为主行字号的 70%，再由 [clampReadableFontSize] 兜住下限
   /// （12px，字重低于 w400 时 13px），缩放观感不变但不再出现不可读的小字。
+  ///
+  /// P2-8：再乘「整体字号偏移」的缩放比 [LyricPreferences.textSizeScale]，
+  /// 让用户能在**不改主行字号**的前提下放大/缩小副行字号。
+  /// 间奏点等独立元素不在此链路内（它们的尺寸仍只看主行字号与自身系数）。
   static double translationFontSize(double fontSize) {
-    return clampReadableFontSize(fontSize * 0.7);
+    final double scale = LyricPreferences.instance.textSizeScale;
+    return clampReadableFontSize(fontSize * 0.7 * scale);
   }
 
   /// 副行行高：1.5em
@@ -311,14 +458,34 @@ class LyricLayout {
       auxStyle(fontSize),
       maxWidth,
       balanced: LyricPreferences.instance.lineBalance,
+      autoSpace: LyricPreferences.instance.autoSpace,
     );
     return plan.rowCount < 1 ? 1 : plan.rowCount;
   }
 
-  /// 副行透明度
+  /// 副行（翻译 / 罗马音 / 注音）alpha 相对主行的倍率。
   ///
-  /// 0.5 居中于"已播字(0.8~1.0)"和"未播字(0.2~0.4)"之间，符合"翻译半透明介于已播未播之间"的视觉要求。
+  /// **已由可自定义的副行亮度取代**：保留本常量作为「跟随主行」时的倍率
+  /// （= 历史观感），实际取值请用 [auxAlphaFor]。
   static const double translationOpacity = 0.5;
+
+  /// 副行实际 alpha（渲染侧唯一入口）。
+  ///
+  /// - 副行「跟随主行亮度」（默认）→ `主行档位 alpha × 0.5`（历史行为）；
+  /// - 关闭跟随 → 直接用副行自己的已播 / 未播亮度。
+  ///
+  /// [isPlayed] 指该副行所属行是「已播（当前行 / 上方已播行）」还是
+  /// 「未播（下方行）」。
+  static double auxAlphaFor({
+    required bool isPlayed,
+    required double mainAlpha,
+  }) {
+    final prefs = LyricPreferences.instance;
+    if (prefs.auxFollowsMain) return mainAlpha * translationOpacity;
+    return isPlayed
+        ? prefs.effectiveAuxPlayedAlpha
+        : prefs.effectiveAuxUnplayedAlpha;
+  }
 
   /// 离屏模糊图的烘焙 alpha（主行）。
   ///
@@ -328,10 +495,21 @@ class LyricLayout {
 
   /// 离屏模糊图的烘焙 alpha（副行）。
   ///
-  /// 取主行烘焙值再乘 [translationOpacity]，才能让模糊层里的主副行亮度关系
-  /// 与清晰层一致（主行一半）。此前副行图也用 0.5，模糊态下主副行一样亮，
-  /// 调透明度时层次错乱。
-  static const double blurAuxBakedAlpha = blurBakedAlpha * translationOpacity;
+  /// 与清晰层同口径：跟随主行时取主行烘焙值 × [translationOpacity]；
+  /// 副行自定义亮度时取该档位的一半，才能让模糊层里的主副行亮度关系
+  /// 与清晰层一致。
+  static double get blurAuxBakedAlpha {
+    final prefs = LyricPreferences.instance;
+    if (prefs.auxFollowsMain) return blurBakedAlpha * translationOpacity;
+    // 自定义档位：取已播/未播两者的较大值作烘焙基准（合成期再按行压暗），
+    // 避免烘焙过暗后无法通过 Opacity 提亮（Opacity 上限 1.0）。
+    final double target = prefs.effectiveAuxPlayedAlpha >
+            prefs.effectiveAuxUnplayedAlpha
+        ? prefs.effectiveAuxPlayedAlpha
+        : prefs.effectiveAuxUnplayedAlpha;
+    return target <= 0 ? 0.001 : (target / blurBakedAlpha).clamp(0.001, 1.0) *
+        blurBakedAlpha;
+  }
 
   // ============== 副行日历式翻转动效 ==============
 
@@ -678,6 +856,15 @@ class LyricLayout {
 
   /// posY seeking/间奏模式：damping
   static const double posYSeekingDamping = 15;
+
+  /// posY 曲终模式 stiffness（P2-4，对齐 LyricKt 的 `medium` 参数）。
+  ///
+  /// 曲终后歌词停在末行，不需要跟随节奏快速响应；用更稳的参数让末行
+  /// 一次性收敛停住，避免在收尾处反复微动。
+  static const double posYEndOfSongStiffness = 140;
+
+  /// posY 曲终模式 damping。
+  static const double posYEndOfSongDamping = 22;
 
   // ============== 弹簧参数：posY 普通播放动态范围 ==============
 

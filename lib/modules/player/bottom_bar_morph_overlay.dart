@@ -742,8 +742,12 @@ class PlayerBarTransport extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
+          // a11y: 两颗都是裸 IconButton，没有 tooltip 时 TalkBack 只念「按钮」。
+          // tooltip 是零成本拿到语义 label 的正路（IconButton 内部
+          // Tooltip.semanticsTooltip 会进语义树，无需另包 Semantics）。
           IconButton(
             visualDensity: VisualDensity.compact,
+            tooltip: player.isPlaying ? '暂停' : '播放',
             icon: Icon(player.isPlaying ? Icons.pause : Icons.play_arrow),
             onPressed: () {
               AppHaptics.click(HapticCategory.transport);
@@ -757,6 +761,7 @@ class PlayerBarTransport extends StatelessWidget {
           if (showNext)
             IconButton(
               visualDensity: VisualDensity.compact,
+              tooltip: '下一首',
               icon: const Icon(Icons.skip_next),
               onPressed: () {
                 AppHaptics.click(HapticCategory.transport);

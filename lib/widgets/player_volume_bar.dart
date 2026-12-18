@@ -409,9 +409,35 @@ class PlayerVolumeTrackBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // a11y: 光有 `slider: true` + `value` 只是「读得出百分比」，TalkBack 的
+    // 上下滑手势会去找 onIncrease/onDecrease —— 缺了它们，读屏用户念得出
+    // 「50%」却怎么划都调不动（讨论区 #278 的「滑动条没法调整」）。
+    // 递增/递减走触屏同一条出口：先 onChanged 下发实时音量、再 onDragEnd 落盘，
+    // 与拖动松手完全等价，不新增第二套音量逻辑。步长取 5%（与 TV 方向键
+    // TvVolumeStepper.defaultStep 同口径，跨构建手感一致）。
+    const double a11yStep = 0.05;
+    final bool interactive = enabled && onChanged != null;
+    void nudge(double delta) {
+      if (!interactive) return;
+      final double next = (value + delta).clamp(0.0, 1.0);
+      if ((next - value).abs() < 0.0005) return;
+      onChanged!(next);
+      onDragEnd?.call(next);
+    }
+
     return Semantics(
+      // 必须自成语义边界：不加 container 时滑条会与同行的「音量」标签、
+      // 百分数、静音按钮合并成一个节点，Android 侧收不到 SeekBar。
+      container: true,
       slider: true,
+      label: '音量',
       value: '${(value.clamp(0.0, 1.0) * 100).round()}%',
+      increasedValue:
+          '${((value + a11yStep).clamp(0.0, 1.0) * 100).round()}%',
+      decreasedValue:
+          '${((value - a11yStep).clamp(0.0, 1.0) * 100).round()}%',
+      onIncrease: interactive ? () => nudge(a11yStep) : null,
+      onDecrease: interactive ? () => nudge(-a11yStep) : null,
       child: SizedBox(
         height: _hitHeight,
         child: LayoutBuilder(

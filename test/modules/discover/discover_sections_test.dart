@@ -31,6 +31,7 @@ void main() {
   test('默认五个区块全显示，顺序为 FM/每日/新歌/新碟/刷歌；与 Tab 配置隔离', () async {
     final config = await DiscoverSectionConfig.load();
     expect(config.visible, DiscoverSection.values);
+    expect(config.cardUi, isFalse);
     expect(config.order, [
       DiscoverSection.personalFm,
       DiscoverSection.daily,
@@ -72,6 +73,18 @@ void main() {
     expect(movedDown.order.last, DiscoverSection.newAlbums);
     expect(movedDown.reorder(-1, 0), same(movedDown));
     expect(movedDown.reorder(0, 6), same(movedDown));
+  });
+
+  test('卡片发现UI默认关闭，开关与排序、显隐共用同一份快照', () async {
+    var config = const DiscoverSectionConfig(hidden: {}).withCardUi(true);
+    config = config.toggle(DiscoverSection.daily).reorder(3, 1);
+    await config.save();
+    final loaded = await DiscoverSectionConfig.load();
+    expect(loaded.cardUi, isTrue);
+    expect(loaded.hidden, {DiscoverSection.daily});
+    expect(loaded.order[1], DiscoverSection.newAlbums);
+    final reset = DiscoverSectionConfig.platformDefaults();
+    expect(reset.cardUi, isFalse);
   });
 
   test('旧配置去重、忽略无效 ID，并将新碟等缺失区块补到末尾', () async {
@@ -177,10 +190,18 @@ void main() {
     await tester.pumpAndSettle();
     expect((await DiscoverSectionConfig.load()).order[1], DiscoverSection.newAlbums);
     expect(config.hidden, {DiscoverSection.newAlbums});
+    final cardUiRow = find.byKey(const ValueKey('discover-manager-card-ui'));
+    expect(cardUiRow, findsOneWidget);
+    await tester.tap(find.descendant(of: cardUiRow, matching: find.byType(Switch)));
+    await tester.pumpAndSettle();
+    expect((await DiscoverSectionConfig.load()).cardUi, isTrue);
+    expect(config.cardUi, isTrue);
     await tester.tap(find.text('重置'));
     await tester.pumpAndSettle();
     expect(config.visible, DiscoverSection.values);
+    expect(config.cardUi, isFalse);
     expect((await DiscoverSectionConfig.load()).visible, DiscoverSection.values);
+    expect((await DiscoverSectionConfig.load()).cardUi, isFalse);
     expect(tester.takeException(), isNull);
   });
 }

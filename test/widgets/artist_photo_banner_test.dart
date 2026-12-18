@@ -494,6 +494,101 @@ void main() {
     });
   });
 
+  group('解码档位（按容器物理尺寸定档）', () {
+    // banner 是全宽 × clamp(45% 屏高, 260, 430)+96 的扁容器（见
+    // artist_photo_header.dart 的 artistBannerHeightFor），cover 按宽铺满，
+    // 故所需解码宽 = 容器物理宽，上限 clamp(max(1440, 物理高), 1440, 1920)。
+    for (final (name, w, h, dpr, expected) in <(String, double, double, double, int)>[
+      ('手机 432dp @2.5 → 按物理宽 1080 解，不再恒为 800', 432, 507, 2.5, 1080),
+      ('非整数换算四舍五入：411dp @2.625 → 1078.875 → 1079', 411, 507, 2.625, 1079),
+      ('平板 800dp @2.0 → 1600 被 1440 上限截断', 800, 612, 2.0, 1440),
+      ('Windows 全屏 2560 物理宽 @1.0 → 截到 1440（防 4K 巨图）', 2560, 526, 1.0, 1440),
+      ('窄屏 360dp @3.0 → 1080', 360, 500, 3.0, 1080),
+      ('无界宽度 → 退回下限 1440', double.infinity, 526, 1.0, 1440),
+      ('退化容器 0.1dp @1.0 → 至少 1（0 会解出空图）', 0.1, 10, 1.0, 1),
+      ('高容器参与上限：物理高 2000 → 上限抬到 1920', 2560, 2000, 1.0, 1920),
+    ]) {
+      test(name, () {
+        expect(
+          artistBannerDecodeWidth(
+            logicalWidth: w,
+            logicalHeight: h,
+            devicePixelRatio: dpr,
+          ),
+          expected,
+        );
+      });
+    }
+
+    /// 取指定 key 那一层图的实际解码宽。
+    int decodeWidthOf(WidgetTester tester, String key) => tester
+        .widget<CachedNetworkImage>(find.byKey(ValueKey(key)))
+        .memCacheWidth!;
+
+    testWidgets('feather：清晰层按容器物理宽解码（回归钉，不再是 800）',
+        (tester) async {
+      // host 容器 400×240；测试默认 DPR 3.0 → 物理宽 1200
+      await pumpBanner(
+        tester,
+        banner(
+          feather: true,
+          service: fakeService({
+            'h1': ['https://p/a.jpg'],
+          }),
+        ),
+      );
+      expect(decodeWidthOf(tester, 'https://p/a.jpg#sharp'), 1200);
+    });
+
+    testWidgets('feather：模糊底固定 96（对齐 low_res_blur 快照口径）',
+        (tester) async {
+      await pumpBanner(
+        tester,
+        banner(
+          feather: true,
+          service: fakeService({
+            'h1': ['https://p/a.jpg'],
+          }),
+        ),
+      );
+      expect(decodeWidthOf(tester, 'https://p/a.jpg#blur'), 96);
+    });
+
+    testWidgets('DPR 2.0：清晰层按 400×2=800 解码（随 DPR 变化，非固定常量）',
+        (tester) async {
+      tester.view.devicePixelRatio = 2.0;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await pumpBanner(
+        tester,
+        banner(
+          feather: true,
+          service: fakeService({
+            'h1': ['https://p/a.jpg'],
+          }),
+        ),
+      );
+      expect(decodeWidthOf(tester, 'https://p/a.jpg#sharp'), 800);
+    });
+
+    testWidgets('非 feather（播放页旧用法）也走同一档位，不再固定 800',
+        (tester) async {
+      await pumpBanner(
+        tester,
+        banner(
+          service: fakeService({
+            'h1': ['https://p/a.jpg'],
+          }),
+        ),
+      );
+      final image = tester.widget<CachedNetworkImage>(
+        find.byWidgetPredicate(
+          (w) => w is CachedNetworkImage && w.imageUrl == 'https://p/a.jpg',
+        ),
+      );
+      expect(image.memCacheWidth, 1200);
+    });
+  });
+
   group('feather 模式渲染', () {
     testWidgets('feather=true 每页有低分辨率模糊层（无 ImageFiltered）；默认无',
         (tester) async {

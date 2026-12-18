@@ -123,12 +123,13 @@ void main() {
       expect(prefs.cascadeMaxDelayMs, 990.0);
       expect(prefs.staggerFromCurrentLine, isFalse);
       expect(prefs.preStartBiasMs, 118.49028694318446);
-      expect(
-        prefs.glowFixedThresholdMs,
-        LyricAnimationPresetStore.currentPlatformTag() == 'windows'
-            ? 900.0
-            : 1000.0,
-      );
+      // Windows / Android 上限均为 900；预设按平台上限折算，应用后不能被
+      // setter clamp 出与预设值不等的数（否则对勾永不命中）。
+      final double presetThreshold =
+          LyricAnimationPresetStore.performancePreset.values['glowFixedThresholdMs'] as double;
+      expect(presetThreshold,
+          lessThanOrEqualTo(LyricPreferences.maxGlowFixedThresholdMsForCurrentPlatform));
+      expect(prefs.glowFixedThresholdMs, presetThreshold);
       expect(
         store.activePresetName(),
         LyricAnimationPresetStore.defaultPresetName,

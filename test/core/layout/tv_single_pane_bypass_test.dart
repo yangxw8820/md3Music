@@ -219,7 +219,7 @@ class _TvShellHostState extends State<_TvShellHost> {
             key: _shellKey,
             visibleTabs: widget.tabs,
             selectedIndex: 0,
-            pageBuilder: (_) => _FavoriteRowsProbe(),
+            pageBuilder: (_, _) => _FavoriteRowsProbe(),
           ),
         ),
       ],

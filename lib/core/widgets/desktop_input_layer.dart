@@ -29,9 +29,8 @@ abstract final class DesktopInputRouter {
   /// 后退一级（Esc / Alt+← / 鼠标侧键「后退」共用这一条链路）。
   ///
   /// 宿主已注册时**完全交给宿主**：宿主走到根路由会返回 false，此时本函数什么
-  /// 都不做——桌面端 `Esc` 落到「再按一次退出」会经 `showToast` 弹出原生
-  /// `MessageBoxW` 模态框（Windows 的 Toast 实现，见
-  /// `windows/runner/flutter_window.cpp`），用户在输入框/菜单里按 Esc 绝不该
+  /// 都不做——桌面端 `Esc` 落到「再按一次退出」会经 `showToast` 弹出提示
+  /// （Windows 端为页面顶部 SnackBar），用户在输入框/菜单里按 Esc 绝不该
   /// 撞上模态框。只有宿主不在场（引导页 / 协议页）才回落根 Navigator。
   static Future<void> dispatchBack() async {
     final host = backHandler;

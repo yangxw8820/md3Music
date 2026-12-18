@@ -1738,6 +1738,8 @@ class _PlaylistPageState extends State<PlaylistPage> {
         if (_songs.isNotEmpty && _trackOrder == null)
           AppIconButton(
             icon: Icon(_isSearching ? Icons.close : Icons.search),
+            // a11y: 纯图标按钮缺 tooltip 时读屏只念「按钮」。
+            tooltip: _isSearching ? '退出搜索' : '搜索',
             onPressed: _toggleSearch,
           ),
         if (_songs.isNotEmpty && _trackOrder == null)

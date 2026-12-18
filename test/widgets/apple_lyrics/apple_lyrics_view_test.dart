@@ -16,6 +16,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:md3music/widgets/apple_lyrics/apple_lyrics_view.dart';
 import 'package:md3music/widgets/apple_lyrics/layout/lyric_layout.dart';
 import 'package:md3music/widgets/apple_lyrics/layout/lyric_preferences.dart';
+import 'package:md3music/widgets/apple_lyrics/layout/lyric_ruby_layout.dart';
 import 'package:md3music/widgets/apple_lyrics/models/lyric_line.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -1366,6 +1367,98 @@ void main() {
 
       expect(state.auxSubHeightForTest(0), greaterThan(singleRow),
           reason: '罗马音模式：过长 roma 必须按换行行数重新预留');
+    });
+  });
+
+  group('AppleLyricsView 逐字音译带（P2-2）随副行总开关', () {
+    testWidgets('关闭副行总开关后行高恰好少一条音译带高', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      LyricPreferences.instance.reset();
+      addTearDown(() => LyricPreferences.instance.reset());
+
+      tester.view.physicalSize = const Size(400, 600);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final lines = <LyricLine>[
+        LyricLine(
+          startTime: 0,
+          duration: 4000,
+          text: '花鳥',
+          words: const [
+            LyricWord(
+              startTime: 0,
+              duration: 2000,
+              text: '花',
+              pronunciation: 'hana',
+            ),
+            LyricWord(
+              startTime: 2000,
+              duration: 2000,
+              text: '鳥',
+              pronunciation: 'tori',
+            ),
+          ],
+        ),
+        const LyricLine(startTime: 4000, duration: 2000, text: '第二行'),
+      ];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 400,
+              height: 600,
+              child: AppleLyricsView(lines: lines, currentTimeMs: 0),
+            ),
+          ),
+        ),
+      );
+
+      final state = tester.state(find.byType(AppleLyricsView)) as dynamic;
+      final double fontSize =
+          LyricLayout.fontSize(tester.element(find.byType(AppleLyricsView)));
+      final double band =
+          LyricRubyLayout.pronunciationBandHeightForLine(lines[0], fontSize);
+      expect(band, greaterThan(0));
+
+      // 静态行高**不含**音译带预留：非当前行不占位，行距保持紧凑
+      // （用户反馈「非当前行罗马音占位导致行距扩大」）
+      final double hOn = state.lineHeightForTest(0);
+      expect(
+        hOn,
+        lessThan(fontSize * LyricLayout.lineHeight + band),
+        reason: '静态行高必须不含音译带预留（否则非当前行占位、行距扩大）',
+      );
+      final double onExtra = state.pronSubHeightForTest(0) as double;
+      expect(
+        onExtra,
+        lessThan(1.0),
+        reason: '默认行距下带住进行盒空白 + 借用下一行无墨区，额外预留为 0'
+            '（开启逐字罗马音不再撑行距、也不再顶下间奏点）',
+      );
+
+      // 关闭总开关：静态行高不变（不占位），带高预算逐值保留（高度随进度收起）
+      await LyricPreferences.instance.setShowTranslation(false);
+      await tester.pump();
+
+      expect(
+        state.lineHeightForTest(0),
+        closeTo(hOn, 0.01),
+        reason: '关闭开关后静态行高必须不变——音译带不进静态几何，'
+            '非当前行不占位',
+      );
+      expect(state.pronSubHeightForTest(0), closeTo(onExtra, 1e-9));
+
+      // 重开：带高预算恢复
+      await LyricPreferences.instance.setShowTranslation(true);
+      await tester.pump();
+      expect(
+        state.pronSubHeightForTest(0),
+        closeTo(onExtra, 1e-9),
+        reason: '重开后带高预算恢复',
+      );
     });
   });
 

@@ -6,9 +6,41 @@ import 'dart:ui' as ui;
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../core/services/artwork_quality_gate.dart';
 import '../core/services/local_artwork_cache.dart';
 import '../core/utils/local_media_path.dart';
 import '../providers/song_match_provider.dart';
+
+/// 播放页封面使用的酷狗高清档；列表缩略图仍保留接口下发的 400 档。
+const int kPlayerArtworkHighResolution = 1440;
+
+/// 把酷狗 `stdmusic/<size>/...` 的小尺寸封面升到播放页高清档。
+///
+/// 只处理 `imge.kugou.com` / `imgessl.kugou.com` 上明确带数字尺寸段的 URL：
+/// - 小于 1440 的尺寸替换为 1440；
+/// - 已是 1440 或更高、无尺寸段原图、其他域名均原样返回；
+/// - 非 HTTP(S)（local/content/file）也原样返回。
+String? playerArtworkDisplayUri(
+  String? raw, {
+  bool highResolution = true,
+}) {
+  if (raw == null || raw.isEmpty || !highResolution) return raw;
+  final uri = Uri.tryParse(raw.trim());
+  if (uri == null ||
+      !uri.hasScheme ||
+      (uri.scheme != 'http' && uri.scheme != 'https') ||
+      (uri.host != 'imge.kugou.com' && uri.host != 'imgessl.kugou.com')) {
+    return raw;
+  }
+  final segments = uri.pathSegments;
+  final index = segments.indexOf('stdmusic');
+  if (index < 0 || index + 1 >= segments.length) return raw;
+  final size = int.tryParse(segments[index + 1]);
+  if (size == null || size >= kPlayerArtworkHighResolution) return raw;
+  final upgraded = List<String>.of(segments);
+  upgraded[index + 1] = kPlayerArtworkHighResolution.toString();
+  return uri.replace(pathSegments: upgraded).toString();
+}
 
 /// 播放器专用封面图组件，支持所有 artworkUri 类型。
 ///
@@ -34,6 +66,10 @@ class PlayerArtworkImage extends StatefulWidget {
   /// 是否填充父容器（不指定固定尺寸）
   final bool isFill;
 
+  /// 是否允许把酷狗 400 档封面升级为播放页 1440 档。
+  /// 播放列表等小封面可关闭；播放页大图、背景与封面形变默认开启。
+  final bool highResolution;
+
   /// 占位符 icon 大小
   final double? iconSize;
 
@@ -49,6 +85,7 @@ class PlayerArtworkImage extends StatefulWidget {
     this.fallbackFilePath,
     this.fit = BoxFit.cover,
     this.isFill = false,
+    this.highResolution = true,
     this.iconSize,
     this.backgroundColor,
     this.iconColor,
@@ -83,15 +120,55 @@ class _PlayerArtworkImageState extends State<PlayerArtworkImage> {
   Timer? _retryTimer;
   String? _requestedUri;
 
+  /// 持续弱网/高清地址失败后回退到原始 URL（通常是已缓存的 400 档）。
+  bool _fallbackToOriginalUri = false;
+  bool _fallbackScheduled = false;
+
+  /// 音频 ready 后允许升级；高清失败回落原 URL 前不清掉这个标记。
+  bool _highResolutionRequested = false;
+
+  bool get _wantsHighResolution =>
+      widget.highResolution &&
+      _highResolutionRequested &&
+      !artwork400OnlyEnabled.value &&
+      !_fallbackToOriginalUri;
+
   void _noteUriChanged() {
     if (widget.artworkUri != _attemptUri) {
       _attemptUri = widget.artworkUri;
       _attempt = 0;
       _retryScheduled = false;
       _requestedUri = null;
+      _fallbackToOriginalUri = false;
+      _fallbackScheduled = false;
+      _highResolutionRequested =
+          widget.highResolution &&
+          artworkHighResolutionAllowed.value &&
+          !artwork400OnlyEnabled.value;
       _retryTimer?.cancel();
       _retryTimer = null;
     }
+  }
+
+  void _scheduleOriginalUriFallback(String failedUri, String originalUri) {
+    if (_fallbackToOriginalUri ||
+        _fallbackScheduled ||
+        failedUri == originalUri ||
+        _attempt < _maxHttpAttempts - 1) {
+      return;
+    }
+    _fallbackScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _requestedUri != failedUri) return;
+      setState(() {
+        _fallbackToOriginalUri = true;
+        _fallbackScheduled = false;
+        _attempt = 0;
+        _retryScheduled = false;
+        _retryTimer?.cancel();
+        _retryTimer = null;
+      });
+    });
   }
 
   void _scheduleHttpRetry(String uri) {
@@ -106,7 +183,54 @@ class _PlayerArtworkImageState extends State<PlayerArtworkImage> {
   }
 
   @override
+  void initState() {
+    super.initState();
+    artworkHighResolutionAllowed.addListener(_onAudioReadyChanged);
+    artwork400OnlyEnabled.addListener(_on400OnlyChanged);
+    if (widget.highResolution &&
+        artworkHighResolutionAllowed.value &&
+        !artwork400OnlyEnabled.value) {
+      _highResolutionRequested = true;
+    }
+  }
+
+  void _onAudioReadyChanged() {
+    if (!mounted ||
+        !widget.highResolution ||
+        !artworkHighResolutionAllowed.value ||
+        artwork400OnlyEnabled.value ||
+        _highResolutionRequested) {
+      return;
+    }
+    setState(() => _highResolutionRequested = true);
+  }
+
+  void _on400OnlyChanged() {
+    if (!mounted || !widget.highResolution) return;
+    if (artwork400OnlyEnabled.value) {
+      _retryTimer?.cancel();
+      _retryTimer = null;
+      _retryScheduled = false;
+      setState(() {});
+      return;
+    }
+    setState(() {
+      // 用户手动恢复高清时，允许此前因持续弱网回落的封面再试一次。
+      _fallbackToOriginalUri = false;
+      _fallbackScheduled = false;
+      _attempt = 0;
+      _retryScheduled = false;
+      _retryTimer?.cancel();
+      _retryTimer = null;
+      // 若当前仍在装载/缓冲，继续保持 400，等 ready 信号再升级。
+      _highResolutionRequested = artworkHighResolutionAllowed.value;
+    });
+  }
+
+  @override
   void dispose() {
+    artworkHighResolutionAllowed.removeListener(_onAudioReadyChanged);
+    artwork400OnlyEnabled.removeListener(_on400OnlyChanged);
     _retryTimer?.cancel();
     _retryTimer = null;
     super.dispose();
@@ -186,18 +310,25 @@ class _PlayerArtworkImageState extends State<PlayerArtworkImage> {
     }
     // 内嵌封面缺失或偏好在线：用匹配到的在线封面
     if (hasMatchedUri) {
-      _requestedUri = matchedUri;
+      final displayUri = playerArtworkDisplayUri(
+        matchedUri,
+        highResolution: _wantsHighResolution,
+      )!;
+      _requestedUri = displayUri;
       return CachedNetworkImage(
-        key: ValueKey('matched:$matchedUri#${_attempt}'),
-        imageUrl: matchedUri,
+        key: ValueKey('matched:$displayUri#$_attempt'),
+        imageUrl: displayUri,
         width: widget.isFill ? double.infinity : null,
         height: widget.isFill ? double.infinity : null,
         fit: widget.fit,
         memCacheWidth: decodeWidth,
-        placeholder: (_, _) => _placeholder(bg, icon, iSize),
+        placeholder: (_, _) => displayUri != matchedUri
+            ? _originalNetworkCover(matchedUri, decodeWidth, bg, icon, iSize)
+            : _placeholder(bg, icon, iSize),
         errorWidget: (_, _, _) {
-          // 在线封面加载失败：核对一次（同 URI 至多一次重试），再失败回落内嵌
-          _scheduleHttpRetry(matchedUri);
+          // 在线封面加载失败：高清档先回退原 400，再按原策略重试/回落内嵌。
+          _scheduleOriginalUriFallback(displayUri, matchedUri);
+          _scheduleHttpRetry(displayUri);
           if (_embeddedBytes != null) {
             return Image.memory(
               _embeddedBytes!,
@@ -205,6 +336,15 @@ class _PlayerArtworkImageState extends State<PlayerArtworkImage> {
               height: widget.isFill ? double.infinity : null,
               fit: widget.fit,
               cacheWidth: decodeWidth,
+            );
+          }
+          if (displayUri != matchedUri) {
+            return _originalNetworkCover(
+              matchedUri,
+              decodeWidth,
+              bg,
+              icon,
+              iSize,
             );
           }
           return _placeholder(bg, icon, iSize);
@@ -248,7 +388,8 @@ class _PlayerArtworkImageState extends State<PlayerArtworkImage> {
         final double logicalWidth = constraints.maxWidth.isFinite
             ? constraints.maxWidth
             : MediaQuery.sizeOf(context).width;
-        return _buildArtwork(context, _decodeTierFor(logicalWidth * dpr));
+        final decodeWidth = _decodeTierFor(logicalWidth * dpr);
+        return _buildArtwork(context, decodeWidth);
       },
     );
   }
@@ -335,18 +476,28 @@ class _PlayerArtworkImageState extends State<PlayerArtworkImage> {
 
     // http(s):// 在线封面：用 CachedNetworkImage（带磁盘缓存）
     if (uri.startsWith('http://') || uri.startsWith('https://')) {
-      _requestedUri = uri;
+      final displayUri = playerArtworkDisplayUri(
+        uri,
+        highResolution: _wantsHighResolution,
+      )!;
+      _requestedUri = displayUri;
       return CachedNetworkImage(
         // v37：自愈重试——失败换 Key 重新 resolve（网络失败不入缓存）
-        key: ValueKey('net:$uri#${_attempt}'),
-        imageUrl: uri,
+        key: ValueKey('net:$displayUri#$_attempt'),
+        imageUrl: displayUri,
         width: widget.isFill ? double.infinity : null,
         height: widget.isFill ? double.infinity : null,
         fit: widget.fit,
         memCacheWidth: decodeWidth,
-        placeholder: (_, _) => _placeholder(bg, icon, iSize),
+        placeholder: (_, _) => displayUri != uri
+            ? _originalNetworkCover(uri, decodeWidth, bg, icon, iSize)
+            : _placeholder(bg, icon, iSize),
         errorWidget: (_, _, _) {
-          _scheduleHttpRetry(uri);
+          _scheduleOriginalUriFallback(displayUri, uri);
+          _scheduleHttpRetry(displayUri);
+          if (displayUri != uri) {
+            return _originalNetworkCover(uri, decodeWidth, bg, icon, iSize);
+          }
           return _placeholder(bg, icon, iSize);
         },
       );
@@ -354,6 +505,27 @@ class _PlayerArtworkImageState extends State<PlayerArtworkImage> {
 
     // 兜底
     return _placeholder(bg, icon, iSize);
+  }
+
+  /// 高清图加载期间继续显示已缓存的原封面，避免闪成空白占位。
+  Widget _originalNetworkCover(
+    String uri,
+    int decodeWidth,
+    Color bg,
+    Color icon,
+    double iconSize,
+  ) {
+    return Image(
+      image: ResizeImage.resizeIfNeeded(
+        decodeWidth,
+        null,
+        CachedNetworkImageProvider(uri),
+      ),
+      width: widget.isFill ? double.infinity : null,
+      height: widget.isFill ? double.infinity : null,
+      fit: widget.fit,
+      errorBuilder: (_, _, _) => _placeholder(bg, icon, iconSize),
+    );
   }
 
   Widget _placeholder(Color bg, Color icon, double iconSize) {
@@ -373,9 +545,12 @@ class _PlayerArtworkImageState extends State<PlayerArtworkImage> {
 /// 用于播放器切歌前预加载下一首封面，减少切换白屏。
 /// 仅对 http(s):// 有效，本地封面无需预加载。
 void preloadPlayerArtwork(String? url) {
-  if (url == null || url.isEmpty) return;
-  if (url.startsWith('http://') || url.startsWith('https://')) {
-    preloadArtworkImage(CachedNetworkImageProvider(url));
+  // 相邻歌曲只预取接口下发的 400 档；等它真正成为当前歌曲并 ready 后，
+  // 播放页组件才按网络状况升级，避免预加载阶段与音频抢带宽。
+  final displayUri = playerArtworkDisplayUri(url, highResolution: false);
+  if (displayUri == null || displayUri.isEmpty) return;
+  if (displayUri.startsWith('http://') || displayUri.startsWith('https://')) {
+    preloadArtworkImage(CachedNetworkImageProvider(displayUri));
   }
 }
 
@@ -476,7 +651,9 @@ ImageProvider<Object>? coverPrewarmProviderFor({
   required double settledLogicalWidth,
   required double devicePixelRatio,
 }) {
-  final uri = artworkUri;
+  // 转场预热/就绪探测只服务当前已显示的 400 封面；高清升级由播放页组件在
+  // 音频 ready 后自行发起，避免迷你条/相邻歌曲提前消耗高清流量。
+  final uri = playerArtworkDisplayUri(artworkUri, highResolution: false);
   if (uri == null || uri.isEmpty) return null;
   if (uri.startsWith('http://') || uri.startsWith('https://')) {
     return ResizeImage.resizeIfNeeded(

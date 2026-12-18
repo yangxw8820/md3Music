@@ -187,8 +187,12 @@ class LyricParserChain {
         }
       }
       if (matched != null) matchedCount++;
+      // 逐字音译存在时整行 roma 不再写回（去重口径同 LyricPronunciation.availableReading：
+      // wordLevel 优先）——否则「正文下方逐字罗马音带 + 整行罗马音副行」同一读音显示两遍。
+      // KRC 解析阶段已把整行 roma 置空，这里防止外部整行 romaContent 又把空值填回来。
+      final bool dropRomaForWordLevel = isRoma && lines[i].hasWordPronunciation;
       result.add(
-        matched == null
+        matched == null || dropRomaForWordLevel
             ? lines[i]
             : isRoma
             ? lines[i].copyWith(roma: matched)

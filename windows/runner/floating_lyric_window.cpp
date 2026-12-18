@@ -36,6 +36,8 @@ const PresetColor kPresets[] = {
     {0xFFFFFFFF, 0xFFFFFFFF},  // 纯白
 };
 constexpr int kPresetCount = 4;
+/// 展开后的原生控制面板所需紧凑宽度；更长歌词仍可把窗口继续撑宽。
+constexpr int kPanelPreferredWidth = 360;
 
 /// 面板命中区索引（LayoutButtons 填充 button_rects_ 的顺序）。
 enum ButtonIndex {
@@ -85,6 +87,25 @@ double ClampDouble(double value, double low, double high) {
   if (value < low) return low;
   if (value > high) return high;
   return value;
+}
+
+/// 把窗口左上角限制到目标显示器的工作区内（任务栏也不会盖住歌词）。
+/// 拖动、恢复持久化位置和歌词宽度变化共用，避免某条路径绕过边界。
+POINT ClampToWorkArea(int x, int y, int width, int height) {
+  RECT desired{x, y, x + width, y + height};
+  HMONITOR monitor =
+      MonitorFromRect(&desired, MONITOR_DEFAULTTONEAREST);
+  MONITORINFO info{};
+  info.cbSize = sizeof(info);
+  if (monitor == nullptr || !GetMonitorInfoW(monitor, &info)) {
+    return POINT{x, y};
+  }
+  const RECT& work = info.rcWork;
+  const int max_x = work.right - width;
+  const int max_y = work.bottom - height;
+  if (max_x >= work.left) x = ClampInt(x, work.left, max_x);
+  if (max_y >= work.top) y = ClampInt(y, work.top, max_y);
+  return POINT{x, y};
 }
 
 /// GDI 绘制「笔迹标记色」：整帧 memset 成 RGB=标记色、alpha=0。
@@ -347,6 +368,27 @@ int WrappedTextLineCount(HDC dc, const std::wstring& text, int max_width) {
 int TimedTextLineCount(HDC dc, const std::vector<FloatingLyricWord>& words,
                        int max_width) {
   return static_cast<int>(LayoutTimedWords(dc, words, max_width).size());
+}
+
+/// 显式换行后最宽一行的像素宽度；用于折叠窗口贴合实际歌词。
+int WidestTextLineWidth(HDC dc, const std::wstring& text) {
+  int widest = 0;
+  size_t line_start = 0;
+  while (line_start <= text.size()) {
+    size_t line_end = text.find(L'\n', line_start);
+    if (line_end == std::wstring::npos) line_end = text.size();
+    size_t length = line_end - line_start;
+    if (length > 0 && text[line_end - 1] == L'\r') --length;
+    SIZE extent{};
+    if (length > 0) {
+      GetTextExtentPoint32W(dc, text.c_str() + line_start,
+                            static_cast<int>(length), &extent);
+    }
+    widest = widest > extent.cx ? widest : extent.cx;
+    if (line_end == text.size()) break;
+    line_start = line_end + 1;
+  }
+  return widest;
 }
 
 void DrawWrappedText(HDC dc, const std::wstring& text, RECT rect,
@@ -713,8 +755,16 @@ void FloatingLyricWindow::Position(HWND owner) {
   const RECT& work = monitor_info.rcWork;
   const int work_width = static_cast<int>(work.right - work.left);
   const int work_height = static_cast<int>(work.bottom - work.top);
-  int width = work_width - 40;
-  if (width > 0 && width < 320) width = work_width;
+  int max_width = work_width - 40;
+  if (max_width <= 0) max_width = work_width;
+  // 窗口宽度下限：折叠时贴合实际歌词，展开时至少容纳字号与右侧两个按钮。
+  const int min_width = panel_expanded_
+                            ? (kPanelPreferredWidth < max_width
+                                   ? kPanelPreferredWidth
+                                   : max_width)
+                            : 96;
+  int lyric_width = 160;
+  int width = 0;
 
   // 字号（正数语义）。GDI 的 CreateFontW 要负高度表示字符高度，
   // 但布局计算全程用正值——早期版本在这里直接用负的 font_height 做加法，
@@ -731,11 +781,33 @@ void FloatingLyricWindow::Position(HWND owner) {
                                    kFontFamily);
   if (measure_dc && measure_font) {
     HGDIOBJ old_font = SelectObject(measure_dc, measure_font);
-    const int text_width = width - 40;
     const std::wstring& shown = lyric_.empty() ? title_ : lyric_;
     std::wstring joined_words;
     for (const auto& word : words_) joined_words += word.text;
-    current_lines = !words_.empty() && joined_words == shown
+    const bool timed_layout =
+        !words_.empty() && joined_words == shown;
+
+    // 阶段一：量出内容宽度（当前行与双行副行取最宽）。
+    lyric_width = timed_layout
+                      ? WidestTextLineWidth(measure_dc, joined_words)
+                      : WidestTextLineWidth(measure_dc, shown);
+    if (double_line_ && !next_.empty()) {
+      const int next_width = WidestTextLineWidth(measure_dc, next_);
+      if (next_width > lyric_width) lyric_width = next_width;
+    }
+
+    // 阶段二：先定窗口宽度。+4 是 GetTextExtentPoint32 与 DrawText 的
+    // 取整差，留一点余量，避免刚好卡在边界上又被换行。
+    width = lyric_width + 44;
+    if (width < min_width) width = min_width;
+    if (width > max_width) width = max_width;
+
+    // 阶段三：用**最终文本区宽度**算行数。必须与 Paint() 的 lyric_area
+    // （窗口宽 - 40，左右各留 20）同口径：早先用整屏宽度 max_width 估算，
+    // 窄窗里当前句实际会换行、高度却仍按 1 行算，双行第二行（翻译）就被
+    // 换行溢出的当前行盖住 —— 表现为「开着双行却看不到翻译」。
+    const int text_width = width - 40;
+    current_lines = timed_layout
                         ? TimedTextLineCount(measure_dc, words_, text_width)
                         : WrappedTextLineCount(measure_dc, shown, text_width);
     if (double_line_ && !next_.empty()) {
@@ -745,6 +817,9 @@ void FloatingLyricWindow::Position(HWND owner) {
   }
   if (measure_font) DeleteObject(measure_font);
   if (measure_dc) ReleaseDC(window_, measure_dc);
+  if (width <= 0) width = lyric_width + 44;
+  if (width < min_width) width = min_width;
+  if (width > max_width) width = max_width;
   if (current_lines < 1) current_lines = 1;
   if (next_lines < 1 && double_line_) next_lines = 1;
   TEXTMETRICW metrics{};
@@ -769,6 +844,8 @@ void FloatingLyricWindow::Position(HWND owner) {
   if (panel_expanded_) height += kPanelHeight;
   if (height > work_height) height = work_height;
 
+  // 宽度已在测量阶段定好（宽度 → 文本区 → 行数 → 高度，顺序不能反）。
+
   // **位置归用户所有**：Position() 会被 Start / SetConfig / 面板展开频繁调用
   // （歌词每更新一次就可能走一遍 SetConfig），若无条件重算 x/y，
   // 用户刚拖到屏幕左上角就会被立刻拽回"底部居中" —— 表现为
@@ -783,13 +860,16 @@ void FloatingLyricWindow::Position(HWND owner) {
                    SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
   } else {
-    // 之后只更新尺寸，保留用户设定的位置（SWP_NOMOVE）。
+    // 用户拖动后窗口中心就是其选择的横向位置；歌词长短导致宽度变化时
+    // 保持中心不动，避免从宽窗缩成短窗后左边缘停在屏幕一侧。
     // 尺寸会随字号/歌词换行/单双行/面板展开变化，必须同步给窗口，
     // 否则 UpdateLayeredWindow 会按旧尺寸提交，画面被裁。
     RECT current_rect{};
     GetWindowRect(window_, &current_rect);
-    SetWindowPos(window_, HWND_TOPMOST, current_rect.left, current_rect.top,
-                 width, height,
+    const int center_x = (current_rect.left + current_rect.right) / 2;
+    const POINT next = ClampToWorkArea(
+        center_x - width / 2, current_rect.top, width, height);
+    SetWindowPos(window_, HWND_TOPMOST, next.x, next.y, width, height,
                  SWP_NOACTIVATE | SWP_SHOWWINDOW);
   }
   LayoutButtons();
@@ -1161,11 +1241,13 @@ void FloatingLyricWindow::Paint() {
                  gradient_start_, gradient_end_, font_height);
 
   // 下一行：使用真实换行，不再以省略号吞掉歌词尾部。
+  // 固定白色、不参与渐变：副行（翻译/下一句）要求始终白色不变色，
+  // 与 Android 侧 lyricText2 的纯色模式一致。
   if (double_line_ && !next_.empty()) {
     RECT next{lyric_area.left + 20, current.bottom + 8,
               lyric_area.right - 20,
               current.bottom + 8 + next_lines * line_height};
-    DrawWrappedText(mem, next_, next, unplayed_color_, font_height);
+    DrawWrappedText(mem, next_, next, 0xFFFFFFFF, font_height);
   }
 
   if (panel_expanded_) PaintPanel(mem, rect);
@@ -1311,8 +1393,8 @@ const wchar_t* ActivePositionKey(const wchar_t* overridden) {
 /// 从注册表读取上次拖动后的窗口位置。
 ///
 /// 找不到 / 值非法时返回 false，调用方回退到默认「底部居中」。
-/// 读到后只校验是否仍与任一显示器相交，允许自由跨屏摆放；若上次所在
-/// 显示器已拔掉且位置完全不可见，则回退到默认底部居中。
+/// 读到后按最近显示器工作区钳制；显示器配置变化或旧版本留下的越界
+/// 坐标都会被收回屏幕内，而不是只保证窗口仍与显示器有交集。
 bool FloatingLyricWindow::RestorePosition(int width, int height) {
   HKEY key = nullptr;
   if (RegOpenKeyExW(HKEY_CURRENT_USER, ActivePositionKey(position_key_), 0,
@@ -1340,16 +1422,11 @@ bool FloatingLyricWindow::RestorePosition(int width, int height) {
   RegCloseKey(key);
   if (!ok) return false;
 
-  // 允许窗口跨屏并部分移出工作区；只有完全不与任何显示器相交时，
-  // 才视为失效位置，避免显示器配置变化后悬浮窗彻底不可找回。
-  RECT saved_rect{static_cast<LONG>(x), static_cast<LONG>(y),
-                  static_cast<LONG>(x + width),
-                  static_cast<LONG>(y + height)};
-  if (MonitorFromRect(&saved_rect, MONITOR_DEFAULTTONULL) == nullptr) {
-    return false;
-  }
-
-  SetWindowPos(window_, HWND_TOPMOST, static_cast<int>(x), static_cast<int>(y),
+  // 旧版本允许把窗口部分拖出屏幕；恢复时直接钳回最近显示器的工作区，
+  // 不再只检查「是否还与显示器相交」。完全失效的坐标也由 nearest 兜底。
+  const POINT pos = ClampToWorkArea(
+      static_cast<int>(x), static_cast<int>(y), width, height);
+  SetWindowPos(window_, HWND_TOPMOST, pos.x, pos.y,
                width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
   return true;
 }
@@ -1471,10 +1548,15 @@ LRESULT CALLBACK FloatingLyricWindow::WndProc(HWND window, UINT message,
         const int next_x = self->allow_horizontal_move_
                                ? cursor.x - self->drag_offset_.x
                                : self->drag_origin_x_;
+        RECT current{};
+        GetWindowRect(window, &current);
+        const int width = current.right - current.left;
+        const int height = current.bottom - current.top;
+        const POINT next = ClampToWorkArea(
+            next_x, cursor.y - self->drag_offset_.y, width, height);
         // 保持现有置顶层级，移动分层窗口时复用当前位图；松手后再重绘，
         // 避免每个鼠标采样点都排入一次额外 Paint。
-        SetWindowPos(window, nullptr, next_x,
-                     cursor.y - self->drag_offset_.y, 0, 0,
+        SetWindowPos(window, nullptr, next.x, next.y, 0, 0,
                      SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER);
         return 0;
       }

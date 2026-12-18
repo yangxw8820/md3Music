@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:md3music/widgets/apple_lyrics/parsers/lyric_parser_chain.dart';
 
@@ -422,6 +424,29 @@ Plain again
       expect(parsed, hasLength(2));
       expect(parsed.first.translation, 'a1');
       expect(parsed.last.translation, 'b');
+    });
+
+    test('21. 逐字音译存在时，外部整行 roma 不写回（不重复两遍）', () {
+      // 在线链路：KRC 解析挂逐字音译并把整行 roma 置空，随后独立获取的
+      // 整行 romaContent 又会经 _mergeField 写回 —— 修复后应被去重挡掉。
+      final languageB64 = base64Encode(
+        utf8.encode(
+          '{"content":[{"lyricContent":[["tin ","zan "]]}]}',
+        ),
+      );
+      final parsed = LyricParserChain.parse(
+        '[12500,4200]<0,300,0>天<300,400,0>真\n'
+        '[language:$languageB64]',
+        romaText: '[00:12.50]tin zan',
+      );
+
+      expect(parsed.first.hasWordPronunciation, isTrue);
+      expect(
+        parsed.first.roma,
+        isNull,
+        reason: '逐字罗马音已覆盖整行读数，外部整行 roma 不得写回（否则两个罗马音并存）',
+      );
+      expect(parsed.first.words.first.pronunciation, 'tin ');
     });
   });
 }

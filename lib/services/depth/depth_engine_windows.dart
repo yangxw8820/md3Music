@@ -81,8 +81,8 @@ class WindowsDartDepthEngine implements DepthEngine {
 
   @override
   Future<void> showToast(String message) async {
-    // Windows 的原生提示走 app_toast（内部按平台路由到 md3music/desktop_message
-    // 的独立提示窗）。本类的 `showToast` 是接口方法，必须加前缀调用顶层函数，
+    // Windows 的提示走 app_toast（内部按平台路由到页面顶部 SnackBar 宿主）。
+    // 本类的 `showToast` 是接口方法，必须加前缀调用顶层函数，
     // 否则就是无限递归。
     app_toast.showToast(message, long: true);
   }

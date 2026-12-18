@@ -74,16 +74,17 @@ bool ActivateExistingInstance() {
     ::ShowWindow(target, SW_SHOWNORMAL);
   }
   // SetForegroundWindow 在前台锁生效时会静默失败；临时置顶再取消可绕过，
-  // 且不改变窗口的置顶属性。
-  const HWND previous_top = ::GetWindow(target, GW_HWNDPREV);
+  // 且不改变窗口原有的置顶属性。必须在 HWND_TOPMOST 之前记录：设置之后
+  // 再读 WS_EX_TOPMOST 恒为真，会导致普通窗口永远无法恢复非置顶。
+  const bool was_topmost =
+      (::GetWindowLongW(target, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
   ::SetWindowPos(target, HWND_TOPMOST, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-  if (previous_top != nullptr && !(::GetWindowLongW(target, GWL_EXSTYLE) &
-                                   WS_EX_TOPMOST)) {
+  ::SetForegroundWindow(target);
+  if (!was_topmost) {
     ::SetWindowPos(target, HWND_NOTOPMOST, 0, 0, 0, 0,
                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
   }
-  ::SetForegroundWindow(target);
   FLASHWINFO flash{sizeof(flash), target, FLASHW_ALL | FLASHW_TIMERNOFG, 0, 0};
   ::FlashWindowEx(&flash);
   return true;

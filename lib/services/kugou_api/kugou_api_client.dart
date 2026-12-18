@@ -2931,8 +2931,21 @@ class KugouApiClient {
     return await _get(KugouEndpoints.fmImage);
   }
 
-  Future<Map<String, dynamic>?> getFmSongs(String fmId) async {
-    return await _get(KugouEndpoints.fmSongs, queryParameters: {'id': fmId});
+  Future<Map<String, dynamic>?> getFmSongs(
+    String fmId, {
+    int fmtype = 2,
+    int offset = 0,
+    int size = 30,
+  }) async {
+    return await _get(
+      KugouEndpoints.fmSongs,
+      queryParameters: {
+        'fmid': fmId,
+        'fmtype': fmtype,
+        'offset': offset,
+        'size': size,
+      },
+    );
   }
 
   // ==================== Personal FM ====================

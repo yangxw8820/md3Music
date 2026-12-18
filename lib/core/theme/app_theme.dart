@@ -670,12 +670,16 @@ class AppTheme {
       ),
 
       // ── 反馈族 ──
-      // SnackBar：仓内禁用 SnackBar 通知（走原生 Toast），但第三方/系统路径
-      // 仍可能弹，配色对齐主题以免出现「一块反色空条」。
+      // SnackBar：Windows 端通知宿主（desktop_snack_host.dart）呈现；第三方/系统
+      // 路径仍可能弹，配色/圆角对齐主题以免出现「一块反色空条」。
+      // 圆角取 lg(16)：顶部横幅比底部 snackbar 面积大，8 偏生硬。
+      // 底色取 secondaryContainer 而非 inverseSurface：后者是 M3 反色表面、
+      // 色调整体偏中性灰，莫奈色（动态取色 seed）下看不出主色；容器色带 seed
+      // 色调，浅/深色主题下文字对比度都由 onSecondaryContainer 保证。
       snackBarTheme: SnackBarThemeData(
-        backgroundColor: colorScheme.inverseSurface,
+        backgroundColor: colorScheme.secondaryContainer,
         contentTextStyle: _buildTextStyle(
-          colorScheme.onInverseSurface,
+          colorScheme.onSecondaryContainer,
           14,
           FontWeight.w400,
           fontFamily: fontFamily,
@@ -683,7 +687,7 @@ class AppTheme {
         actionTextColor: colorScheme.inversePrimary,
         behavior: SnackBarBehavior.floating,
         shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.all(Radius.circular(AppRadius.sm)),
+          borderRadius: BorderRadius.all(Radius.circular(AppRadius.lg)),
         ),
       ),
       tooltipTheme: TooltipThemeData(

@@ -1,4 +1,5 @@
 import 'dart:io';
+import '../../core/a11y/a11y_slider.dart';
 
 import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
 import 'package:m3e_core/m3e_core.dart';
@@ -63,7 +64,8 @@ class Md3LyricPreferencesPanel extends StatelessWidget {
                       value: prefs.fontSize,
                       onChanged: prefs.setFontSize,
                     )
-                  : M3ESlider(
+                  : A11ySlider(
+                    semanticLabel: '歌词字号',
                       min: Md3LyricPreferences.minFontSize,
                       max: Md3LyricPreferences.maxFontSize,
                       value: prefs.fontSize,
@@ -83,7 +85,8 @@ class Md3LyricPreferencesPanel extends StatelessWidget {
                       value: prefs.fontWeightValue.toDouble(),
                       onChanged: (v) => prefs.setFontWeight(v.round()),
                     )
-                  : M3ESlider(
+                  : A11ySlider(
+                    semanticLabel: '歌词字重',
                       min: Md3LyricPreferences.minFontWeight.toDouble(),
                       max: Md3LyricPreferences.maxFontWeight.toDouble(),
                       divisions: ((Md3LyricPreferences.maxFontWeight -
@@ -107,7 +110,8 @@ class Md3LyricPreferencesPanel extends StatelessWidget {
                       value: prefs.lineSpacing,
                       onChanged: prefs.setLineSpacing,
                     )
-                  : M3ESlider(
+                  : A11ySlider(
+                    semanticLabel: '歌词行间距',
                       min: Md3LyricPreferences.minLineSpacing,
                       max: Md3LyricPreferences.maxLineSpacing,
                       divisions: ((Md3LyricPreferences.maxLineSpacing -

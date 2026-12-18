@@ -33,6 +33,7 @@ import 'package:flutter/widgets.dart';
 import '../layout/duet_layout.dart';
 import '../layout/lyric_layout.dart';
 import '../layout/lyric_preferences.dart';
+import '../layout/lyric_ruby_layout.dart';
 import 'package:md3music/core/utils/lyric_wrap_plan.dart';
 import 'package:md3music/widgets/apple_lyrics/models/aux_text_image.dart';
 import 'package:md3music/widgets/apple_lyrics/models/lyric_line.dart';
@@ -157,6 +158,20 @@ class LineRenderer {
   /// 判据是「该行目标 < 当前进度」，因此「已播行除外」下每切一句，上一行的
   /// 副行都会走一次出场翻转。
   bool translationExiting = false;
+
+  /// 逐字音译带展开进度（0→1）。由 AppleLyricsView 注入：当前行入场展开，
+  /// **退场行反向收起**（与行高动画叠加同口径——此前退场行不画带，切行后
+  /// 罗马音直接消失，真机反馈）。默认 1.0：直调 paintLine 的既有测试路径
+  /// 保持历史行为。
+  double pronProgress = 1.0;
+
+  /// 音译带清晰层的可见系数（由 AppleLyricsView 逐帧注入）。
+  ///
+  /// 当前行与退场收起中的行恒为 1——带的淡出完全由 [pronProgress] 独占驱动，
+  /// 不再被主行 blurFade 吞掉（真机「切下一行罗马音直接消失、没有收起
+  /// 动画」）；其余非当前行维持 `1 - blurFade`，仍由模糊层覆盖。
+  /// 默认 1.0：直调 paintLine 的既有测试路径保持历史行为。
+  double pronClearFade = 1.0;
 
   /// v4 优化：上次 set text + layout 时的 alpha。
   /// 仅在 alpha 变化 > 0.001 时才 set text + layout，避免每帧 N 次 layout。
@@ -286,6 +301,10 @@ class LineRenderer {
     int? colorValue,
   }) {
     if (line.text.isEmpty || !_isConverged) return false;
+    // P2-1：含注音的行不走整行预栅格图 —— 注音带要随正文一起下移并单独绘制，
+    // 而图片路径把正文直接画在 offset.dy 且只烘焙正文，注音会缺失/错位。
+    // 注音行数量很少（日语歌），回退文字路径的开销可以接受。
+    if (LyricRubyLayout.lineHasRuby(line)) return false;
     final LyricWrapPlan plan =
         wrapPlan ??
         LyricWrapPlanner.forLine(
@@ -648,6 +667,17 @@ class LineRenderer {
           maxWidth,
           balanced: balanced,
         );
+    // P2-1：注音带把正文整体下移；无注音时为 0（逐像素保持原行为）。
+    final double rubyBand = LyricRubyLayout.bandHeightForLine(line, fontSize);
+    // P2-2：逐字音译带（正文下方）。**不读 showTranslation 做立即短路**
+    // （与翻译副行同口径）：关闭开关时进度动画衰减——若在此短路，关闭
+    // 瞬间带直接消失无动画（真机反馈）。只认展开进度（退场行反向淡出）。
+    final bool hasPronBand =
+        LyricRubyLayout.lineHasPronunciation(line) &&
+        pronProgress > 0.001;
+    final Offset mainOffset = rubyBand > 0
+        ? Offset(offset.dx, offset.dy + rubyBand)
+        : offset;
     // 解析当前行实际文字颜色：行级覆盖色优先（当前行 / 上方已播行），
     // 否则回退主题默认色。覆盖时机由调用方决定，见 [_activeColorValue]。
     final int textColorValue = _activeColorValue ?? LyricLayout.textColorValue;
@@ -717,23 +747,74 @@ class LineRenderer {
       // 单行：直接用整体对齐 x
       final double x = _alignX(
         alignment,
-        offset.dx,
+        mainOffset.dx,
         _painter.width,
         viewportWidth,
       );
-      _painter.paint(canvas, Offset(x, offset.dy));
+      _painter.paint(canvas, Offset(x, mainOffset.dy));
       // 单行重置多行行数（防上次多行残留影响翻译副行高度计算）
       _lastMultiLineRowCount = 0;
     } else {
-      // 多行：按计划给出的视觉行拆分绘制，每行独立对齐
+      // 多行：按计划给出的视觉行拆分绘制，每行独立对齐。
+      //
+      // **必须传原始行顶 `offset`，不能传 `mainOffset`**：多行分支内部
+      // `_paintMultiLineAligned` 用 `rubyBodyTops` 逐行定位，而 `rubyBodyTops`
+      // 的定义就是「行盒顶 + 本行注音带」（见 `LyricRubyLayout.rowBodyTops`），
+      // 注音带已计入。`mainOffset` 额外又加了整行 `rubyBand`，两者相加会把
+      // 注音带算两遍 —— 真机表现为「清晰字比模糊图低一条带高、换行时显示为
+      // 消失的字偏下重叠」。单行分支不用 `rubyBodyTops`，故仍走 `mainOffset`
+      //（那里它承担「注音带把正文整体下移」的职责）。
       _paintMultiLineAligned(
         canvas,
-        offset,
+        rubyBand > 0 ? offset : mainOffset,
+        line,
         plan,
         fontSize,
         alignment,
         viewportWidth,
         textColorValue,
+        maxWidth: maxWidth,
+        // 几何让位只看「本行是否有音译」，不看进度门控——避免 progress 刚过
+        // 0.001 时续行被瞬间推开（行内行距跳变）；让位量由 pronProgress 平滑缩放。
+        hasPronBand: LyricRubyLayout.lineHasPronunciation(line),
+        pronProgress: pronProgress,
+      );
+    }
+
+    // P2-1：注音带（画在正文之上，与正文同一 canvas 变换下）
+    if (rubyBand > 0) {
+      _paintRubyBand(
+        canvas,
+        line: line,
+        plan: plan,
+        offset: offset,
+        fontSize: fontSize,
+        alignment: alignment,
+        viewportWidth: viewportWidth,
+        colorValue: textColorValue,
+        alpha: _currentAlpha,
+      );
+    }
+
+    // P2-2：逐字音译带（正文下方）。退场行 pronProgress 衰减 → 带随反向
+    // 动画淡出（切行后不再直接消失；点击隐藏 = 切行的反向动画同口径）。
+    // alpha 用档位亮度 × pronClearFade × pronProgress：退场行由 painter 注入
+    // pronClearFade=1，使带的淡出由进度独占驱动；若沿用 _currentAlpha，
+    // 非当前行在 blurFade→1 时 alpha≈0，带会随主行一起瞬间消失、看不到收起。
+    if (hasPronBand) {
+      _paintPronunciationBand(
+        canvas,
+        line: line,
+        plan: plan,
+        offset: offset,
+        rubyBand: rubyBand,
+        fontSize: fontSize,
+        maxWidth: maxWidth,
+        alignment: alignment,
+        viewportWidth: viewportWidth,
+        colorValue: textColorValue,
+        alpha: _auxBaseAlpha * pronClearFade * pronProgress,
+        pronProgress: pronProgress,
       );
     }
 
@@ -755,8 +836,11 @@ class LineRenderer {
         LyricPreferences.instance.displayMode == LyricDisplayMode.roma
         ? line.roma
         : line.translation;
-    final double transAlpha =
-        _auxBaseAlpha * LyricLayout.translationOpacity * translationFade;
+    final double transAlpha = LyricLayout.auxAlphaFor(
+          isPlayed: _isActive || _lastIsAboveCurrent,
+          mainAlpha: _auxBaseAlpha,
+        ) *
+        translationFade;
     if (transAlpha > 0.001 && auxText != null && auxText.isNotEmpty) {
       final transFontSize = LyricLayout.translationFontSize(fontSize);
       // 翻转角提前求值：图像路径必须在「是否重排」之前定下来。
@@ -776,10 +860,36 @@ class LineRenderer {
       // TextPainter 整行高度是完整行高（每行 ≈ mainLineHeight），而
       // _lineHeights 对换行行按 0.8x 压缩，两者不一致会使翻译副行向下偏移
       // 与下一行歌词重叠——多行时用压缩高度反推。
+      // 非当前行无音译带静态预留（额外高度随展开进度动画叠加）；退场行按
+      // 进度让位——翻译副行必须落在淡出中的音译带下方，否则收起瞬间压住
+      // 音译。带主体已住进正文行盒的空白里，只有**伸出量**会越过行盒底，
+      // 故这里只让出末视觉行的伸出量（默认行距下 ≈ 0）。
+      final double pronAdvanceBelow = hasPronBand
+          ? LyricRubyLayout.pronunciationProtrusion(
+              mainFontSize: fontSize,
+              rowHeight: fontSize *
+                  LyricLayout.lineHeight *
+                  (plan.rowCount > 1
+                      ? LyricLayout.wrapLineHeightFactor
+                      : 1.0),
+              bandRows: LyricRubyLayout.wrapPronunciationWords(
+                rowWords: rubyWordsForRow(
+                  words: line.words,
+                  rowStarts: plan.rowStarts,
+                  rowIndex: plan.rowCount - 1,
+                ),
+                mainFontSize: fontSize,
+                availableWidth: maxWidth,
+              ).length,
+            ) *
+            pronProgress
+          : 0;
       final double mainHeight = LyricLayout.lineHeightForRows(
         fontSize * LyricLayout.lineHeight,
         _lastMultiLineRowCount > 0 ? _lastMultiLineRowCount : plan.rowCount,
-      );
+      ) +
+          rubyBand +
+          pronAdvanceBelow;
       // 副行"长出/收回"偏移：expand=0 时贴主行底（隐藏位），=1 时到正常位。
       // 先布局副行文本，再按**实际视觉行数**取副行高度：副行过长换行时高度随行数
       // 增长，与 AppleLyricsView 的逐行副行预留（LyricLayout.auxSubHeight）严格同式，
@@ -793,6 +903,8 @@ class LineRenderer {
             LyricLayout.auxStyle(fontSize),
             maxWidth,
             balanced: balanced,
+            // 与 LyricLayout.measureAuxRows 同源（否则预留槽位与绘制行数不一致）
+            autoSpace: LyricPreferences.instance.autoSpace,
           );
       final bool auxRelayout =
           _auxLayoutStale ||
@@ -985,15 +1097,24 @@ class LineRenderer {
   }
 
   /// 多行文本按行独立对齐绘制：按视觉行拆分文本，每行用对应 x 偏移。
+  ///
+  /// [hasPronBand] / [pronProgress] / [maxWidth]：退场行的音译带仍在收起时，
+  /// 续行正文必须像当前行（WordRenderer）一样为音译带让位，且让位量随
+  /// [pronProgress] 同步塌缩——否则切行瞬间行距跳变、带压住续行正文
+  /// （真机「换行的行内行距异常」）。稳态（pronProgress=0）让位量归零。
   void _paintMultiLineAligned(
     Canvas canvas,
     Offset offset,
+    LyricLine line,
     LyricWrapPlan plan,
     double fontSize,
     DuetAlignment alignment,
     double viewportWidth,
-    int textColorValue,
-  ) {
+    int textColorValue, {
+    required double maxWidth,
+    required bool hasPronBand,
+    required double pronProgress,
+  }) {
     final int textRed = (textColorValue >> 16) & 0xFF;
     final int textGreen = (textColorValue >> 8) & 0xFF;
     final int textBlue = textColorValue & 0xFF;
@@ -1016,6 +1137,41 @@ class LineRenderer {
     final FontWeight weight = LyricLayout.fontWeight;
     final String? family = LyricLayout.fontFamily;
     final bool softEdge = LyricLayout.softEdgeAntiAlias;
+    // P2-1：逐视觉行注音带（无注音时全 0，下方全部退化为原行为）
+    final List<double> rubyBands = LyricRubyLayout.bandsPerRow(
+      words: line.words,
+      rowStarts: plan.rowStarts,
+      rowCount: plan.rowCount,
+      mainFontSize: fontSize,
+    );
+    final bool hasRuby = rubyBands.any((double b) => b > 0);
+    // 续行正文的让位几何必须与本行音译带绘制（_paintPronunciationBand）
+    // 同源：只让出「带块超出本行行盒尾随留白」的溢出量，并随进度塌缩——
+    // 带装进留白时（默认行距）让位为 0，切行不再有行距跳变（真机
+    // 「开启逐字罗马音后行距偏大」）。
+    final List<double> pronAdvances = hasPronBand
+        ? LyricRubyLayout.wrappedPronunciationAdvancesPerRow(
+            words: line.words,
+            rowStarts: plan.rowStarts,
+            rowCount: plan.rowCount,
+            mainFontSize: fontSize,
+            mainLineHeight: mainLineHeight,
+            availableWidth: maxWidth,
+          )
+        : const <double>[];
+    final bool needBodyTops = hasRuby || hasPronBand;
+    final List<double> rubyBodyTops = needBodyTops
+        ? LyricRubyLayout.rowBodyTops(
+            mainLineHeight: mainLineHeight,
+            wrapLineHeight: wrapLineHeight,
+            bands: rubyBands,
+            pronBands: pronAdvances.isEmpty
+                ? const <double>[]
+                : pronAdvances
+                    .map((double a) => a * pronProgress)
+                    .toList(),
+          )
+        : const <double>[];
     // 槽位数按本行视觉行数补齐（历史最长行决定上限，个位数，无需淘汰）。
     while (_rowSlots.length < rowTexts.length) {
       _rowSlots.add(_RowSlot());
@@ -1071,14 +1227,223 @@ class LineRenderer {
       final double y = isFirstRow
           ? offset.dy
           : offset.dy + mainLineHeight + (i - 1) * wrapLineHeight;
-      slot.painter.paint(canvas, Offset(x, y));
+      // P2-1：有注音时该视觉行正文下移本行注音带高度
+      final double yWithRuby =
+          i < rubyBodyTops.length ? offset.dy + rubyBodyTops[i] : y;
+      slot.painter.paint(canvas, Offset(x, yWithRuby));
+    }
+  }
+
+  /// 注音绘制器（跨帧复用；reset / dispose 时 clear）。
+  final RubyBandPainter _rubyBandPainter = RubyBandPainter();
+
+  /// P2-2：音译绘制器（跨帧复用）。
+  final RubyBandPainter _pronunciationPainter = RubyBandPainter();
+
+  /// 绘制整行的逐字音译带（正文下方；无逐字音译的行不会调用）。
+  ///
+  /// 退场行是**反向动画**内容：pronProgress 从 1 衰减到 0，带随 alpha 与
+  /// 位置同缩放淡出（与行高动画叠加同口径）。罗马音常比原文长——按可用
+  /// 宽度词级贪心断成多条带行，每条独立对齐（恒落在左右边距内），
+  /// 堆叠向下生长（与行高预留同源）。
+  void _paintPronunciationBand(
+    Canvas canvas, {
+    required LyricLine line,
+    required LyricWrapPlan plan,
+    required Offset offset,
+    required double rubyBand,
+    required double fontSize,
+    required double maxWidth,
+    required DuetAlignment alignment,
+    required double viewportWidth,
+    required int colorValue,
+    required double alpha,
+    required double pronProgress,
+  }) {
+    if (plan.rowStarts.isEmpty) return;
+    final int textRed = (colorValue >> 16) & 0xFF;
+    final int textGreen = (colorValue >> 8) & 0xFF;
+    final int textBlue = colorValue & 0xFF;
+    final double mainLineHeight = fontSize * LyricLayout.lineHeight;
+    final double wrapLineHeight =
+        mainLineHeight * LyricLayout.wrapLineHeightFactor;
+    final List<double> rubyBands = LyricRubyLayout.bandsPerRow(
+      words: line.words,
+      rowStarts: plan.rowStarts,
+      rowCount: plan.rowCount,
+      mainFontSize: fontSize,
+    );
+    // 音译带只让出**额外预留量**：带锚在正文基线下方、优先住进行盒自带的
+    // 空白并借用下一行行盒顶部的无墨区，默认行距下为 0，续行不再被整条带高
+    // 推开（与 WordRenderer 同口径）。
+    final List<double> pronAdvances =
+        LyricRubyLayout.wrappedPronunciationAdvancesPerRow(
+      words: line.words,
+      rowStarts: plan.rowStarts,
+      rowCount: plan.rowCount,
+      mainFontSize: fontSize,
+      mainLineHeight: mainLineHeight,
+      availableWidth: maxWidth,
+    );
+    final List<double> bodyTops = LyricRubyLayout.rowBodyTops(
+      mainLineHeight: mainLineHeight,
+      wrapLineHeight: wrapLineHeight,
+      bands: rubyBands,
+      pronBands: pronAdvances,
+    );
+    final int wordCount = line.words.length;
+    final double bandHeight =
+        LyricRubyLayout.pronunciationBandHeight(fontSize, hasPronunciation: true);
+    for (int r = 0; r < plan.rowCount; r++) {
+      final int start = plan.rowStarts[r];
+      final int end = r + 1 < plan.rowStarts.length
+          ? plan.rowStarts[r + 1]
+          : wordCount;
+      if (start < 0 || start >= wordCount || end <= start) continue;
+      final List<LyricWord> rowWords = line.words.sublist(
+        start,
+        end > wordCount ? wordCount : end,
+      );
+      final List<List<LyricWord>> bandLines = LyricRubyLayout.wrapPronunciationWords(
+        rowWords: rowWords,
+        mainFontSize: fontSize,
+        availableWidth: maxWidth,
+      );
+      // 带装进留白时 advance 为 0——不能据此跳行，否则带整条不画；
+      // 该视觉行有没有读音由 bandLines 自己回答。
+      if (bandLines.isEmpty) continue;
+      for (int k = 0; k < bandLines.length; k++) {
+        final List<LyricWord> seg = bandLines[k];
+        final List<double> segWidths = seg
+            .map((LyricWord w) => RubyWidthCache.of(
+                  w.pronunciation,
+                  LyricRubyLayout.pronunciationStyle(fontSize),
+                ))
+            .toList();
+        final double segWidth = segWidths.fold<double>(0, (s, w) => s + w);
+        final double baseX = _alignX(
+          alignment,
+          offset.dx,
+          segWidth,
+          viewportWidth,
+        );
+        final double bodyTop =
+            offset.dy + rubyBand + (r < bodyTops.length ? bodyTops[r] : 0);
+        final double rowLineHeight = r == 0 ? mainLineHeight : wrapLineHeight;
+        // 带顶基准 = 正文基线 + 降部余量（见 LyricRubyLayout.pronunciationTopOffset）：
+        // 带紧贴正文下缘、落在行盒自带的空白里，不再吊在行盒底之外。
+        final double bandAnchorY =
+            bodyTop + LyricRubyLayout.pronunciationTopOffset(fontSize, rowLineHeight);
+        // 音译是稳态内容：进度恒 1，用已播色绘制；带块随 pronProgress 淡出
+        _pronunciationPainter.paintPronunciation(
+          canvas,
+          rowWords: seg,
+          wordWidths: segWidths,
+          wordProgress: List<double>.filled(seg.length, 1.0),
+          baseX: baseX,
+          bandTop: bandAnchorY + (k * bandHeight) * pronProgress,
+          mainFontSize: fontSize,
+          playedColor: Color.fromRGBO(textRed, textGreen, textBlue, alpha),
+          unplayedColor: Color.fromRGBO(textRed, textGreen, textBlue, alpha),
+          bandHeight: bandHeight,
+        );
+      }
+    }
+  }
+
+  /// 绘制整行的注音带（无注音的行不会调用本方法）。
+  ///
+  /// 与 [WordRenderer._paintRubyBandRow] 同源：落点由 [rubyRunsForRowMeasured]
+  /// 按正文逐字 advance 累加算出，故注音对准自己的字。
+  void _paintRubyBand(
+    Canvas canvas, {
+    required LyricLine line,
+    required LyricWrapPlan plan,
+    required Offset offset,
+    required double fontSize,
+    required DuetAlignment alignment,
+    required double viewportWidth,
+    required int colorValue,
+    required double alpha,
+  }) {
+    if (plan.rowStarts.isEmpty) return;
+    final int textRed = (colorValue >> 16) & 0xFF;
+    final int textGreen = (colorValue >> 8) & 0xFF;
+    final int textBlue = colorValue & 0xFF;
+    final double band = LyricRubyLayout.bandHeightForLine(line, fontSize);
+    if (band <= 0) return;
+    final double mainLineHeight = fontSize * LyricLayout.lineHeight;
+    final double wrapLineHeight =
+        mainLineHeight * LyricLayout.wrapLineHeightFactor;
+    final List<double> bands = LyricRubyLayout.bandsPerRow(
+      words: line.words,
+      rowStarts: plan.rowStarts,
+      rowCount: plan.rowCount,
+      mainFontSize: fontSize,
+    );
+    final List<double> bodyTops = LyricRubyLayout.rowBodyTops(
+      mainLineHeight: mainLineHeight,
+      wrapLineHeight: wrapLineHeight,
+      bands: bands,
+    );
+    for (int r = 0; r < plan.rowCount; r++) {
+      final List<LyricWord> rowWords = rubyWordsForRow(
+        words: line.words,
+        rowStarts: plan.rowStarts,
+        rowIndex: r,
+      );
+      if (rowWords.isEmpty) continue;
+      bool anyRuby = false;
+      for (final LyricWord w in rowWords) {
+        if (w.hasRuby) {
+          anyRuby = true;
+          break;
+        }
+      }
+      if (!anyRuby) continue;
+      // 该视觉行正文的宽度（对齐用）：与 _paintMultiLineAligned 同一来源
+      final String rowText = r < plan.rowTexts.length ? plan.rowTexts[r] : '';
+      final double rowWidth = RubyWidthCache.of(
+        rowText,
+        LyricLayout.mainStyle(fontSize),
+      );
+      final double baseX = _alignX(
+        alignment,
+        offset.dx,
+        rowWidth,
+        viewportWidth,
+      );
+      final double bodyTop = offset.dy + (r < bodyTops.length ? bodyTops[r] : 0);
+      // 正文逐字落点与 LineRenderer 的多行绘制同源：按 _RowSlot 的实际排版
+      // 宽度取该行字宽（这里用 advance 累加，与 note 的居中口径一致）。
+      final List<double> lefts = <double>[];
+      final List<double> widths = <double>[];
+      final TextStyle mainStyle = LyricLayout.mainStyle(fontSize);
+      double cursorX = 0;
+      for (final LyricWord w in rowWords) {
+        final double cw = RubyWidthCache.of(w.text, mainStyle);
+        lefts.add(cursorX);
+        widths.add(cw);
+        cursorX += cw;
+      }
+      _rubyBandPainter.paint(
+        canvas,
+        rowWords: rowWords,
+        wordLefts: lefts,
+        wordWidths: widths,
+        baseX: baseX,
+        rowBodyTop: bodyTop,
+        mainFontSize: fontSize,
+        // 该视觉行的实际行盒高（主行全高、换行行 0.8x），与正文绘制同源
+        mainLineHeight: r == 0 ? mainLineHeight : wrapLineHeight,
+        color: Color.fromRGBO(textRed, textGreen, textBlue, alpha.clamp(0.0, 1.0)),
+      );
     }
   }
 
   /// 根据对唱对齐方式计算文本起始 x 坐标（与 [WordRenderer._alignX] 一致）。
   /// [leftPadding] 为左侧 1em 边距（即 offset.dx），右侧对称留白。
-  double _alignX(
-    DuetAlignment alignment,
+  double _alignX(    DuetAlignment alignment,
     double leftPadding,
     double textWidth,
     double viewportWidth,
@@ -1145,6 +1510,9 @@ class LineRenderer {
     // 副行布局缓存失效（计划引用置空 → 下次必重排）
     _lastAuxPlan = null;
     _lastAuxSoftEdge = false;
+    // P2-1 / P2-2：注音与音译绘制器缓存一并释放
+    _rubyBandPainter.clear();
+    _pronunciationPainter.clear();
   }
 
   /// 最终释放渲染器持有的测量与绘制器。

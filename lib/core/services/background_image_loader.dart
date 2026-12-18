@@ -23,10 +23,11 @@ class BackgroundImageLoader {
   static Future<String?> pickBackgroundImage() async {
     try {
       if (Platform.isWindows) {
+        // 只额外放开本地 MP4（视频壁纸），其它视频容器不列在候选里。
         final selected = await openFile(acceptedTypeGroups: const [
           XTypeGroup(
-            label: '图片',
-            extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif'],
+            label: '图片或视频',
+            extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif', 'mp4'],
           ),
         ]);
         if (selected == null) return null;

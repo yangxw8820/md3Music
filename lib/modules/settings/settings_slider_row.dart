@@ -10,6 +10,7 @@ import 'package:dpad/dpad.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
 
+import '../../core/a11y/semantic_slider.dart';
 import '../../core/build_flags.dart';
 import '../../core/remote/remote_slider.dart';
 import '../../core/theme/app_dimens.dart';
@@ -71,17 +72,34 @@ class SettingsSliderRow extends StatelessWidget {
             onChanged: onChanged,
             onChangeEnd: onChangeEnd,
           )
-        : M3ESlider(
-            decoration: const M3ESliderDecoration(
-              haptic: M3EHapticFeedback.medium,
-            ),
+        // a11y: `M3ESlider`（m3e_core 1.1.6）自身**零 Semantics** —— 标准构建下
+        // 整条滑轨对 TalkBack 是不存在的：既读不出是什么、也读不出当前值，
+        // 更没有任何增减动作（讨论区 #278「设置里的滑动条没法调整」的根因）。
+        // 这里在**非 TV 分支**补语义；TV 分支的 RemoteSlider 内部是原生
+        // Slider，自带完整滑块语义，**不能再包**——重复的 slider 语义会撞成
+        // 两个节点。包装逻辑见 core/a11y/semantic_slider.dart。
+        : SemanticSlider(
+            label: title,
+            valueText: label,
             value: value,
             min: min,
             max: max,
             divisions: divisions,
-            label: label,
+            enabled: enabled,
             onChanged: onChanged,
             onChangeEnd: onChangeEnd,
+            child: M3ESlider(
+              decoration: const M3ESliderDecoration(
+                haptic: M3EHapticFeedback.medium,
+              ),
+              value: value,
+              min: min,
+              max: max,
+              divisions: divisions,
+              label: label,
+              onChanged: onChanged,
+              onChangeEnd: onChangeEnd,
+            ),
           );
     final row = Padding(
       padding: const EdgeInsets.symmetric(

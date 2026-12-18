@@ -573,12 +573,28 @@ class _SignInCalendarPageState extends State<SignInCalendarPage> {
       final isReceived = receivedDays.contains(day);
       final isToday = day == now.day;
       final isFuture = day > now.day;
+      // a11y: 每个日期自成一站并念出状态。
+      //
+      // 不加这一层时，整块日历（含 30 个日期数字）会被合并成**一个**
+      // content-desc 里塞满 "1 2 3 … 31" 的巨型节点（真机实测：TalkBack 会
+      // 一口气念几十秒，且无法逐日浏览）。
+      // `container: true` 让它成为独立节点；`excludeSemantics` 挡掉子级的
+      // 纯数字文本，避免「9」和「9 今天 已签到」两个节点重复播报。
+      // 日期本身不可点（签到走上方按钮），所以不编 `button` 角色。
       addCell(
         Expanded(
           child: AspectRatio(
             aspectRatio: 1,
             child: Center(
-              child: SizedBox(
+              child: Semantics(
+                container: true,
+                excludeSemantics: true,
+                label: isReceived
+                    ? '$day 日，已签到'
+                    : (isToday
+                          ? '$day 日，今天，未签到'
+                          : '$day 日'),
+                child: SizedBox(
                 width: 32,
                 height: 32,
                 child: Stack(
@@ -640,6 +656,7 @@ class _SignInCalendarPageState extends State<SignInCalendarPage> {
                     ),
                   ],
                 ),
+              ),
               ),
             ),
           ),

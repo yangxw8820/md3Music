@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
+import '../../core/a11y/a11y_slider.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:provider/provider.dart';
 
@@ -181,7 +182,8 @@ class _CreateRoomSheetState extends State<CreateRoomSheet> {
                               onChanged: (v) =>
                                   setState(() => _capacity = v.toInt()),
                             )
-                          : M3ESlider(
+                          : A11ySlider(
+                            semanticLabel: '房间人数上限',
                               value: _capacity.toDouble(),
                               min: 2,
                               max: 10,

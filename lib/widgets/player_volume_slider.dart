@@ -2,6 +2,7 @@ import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
 import 'package:provider/provider.dart';
 
+import '../core/a11y/semantic_slider.dart';
 import '../core/build_flags.dart';
 import '../core/remote/remote_slider.dart';
 import '../modules/player/player_volume_state.dart';
@@ -116,14 +117,14 @@ class _PlayerVolumeSliderState extends State<PlayerVolumeSlider> {
                         state.apply(player, v, persist: true);
                       },
                     )
-                  : M3ESlider(
+                  // a11y: M3ESlider 零语义，标准构建下这条音量轨读屏摸不到也调不动。
+                  // TV 分支的 RemoteSlider 内部是原生 Slider（自带滑块语义），不包。
+                  : SemanticSlider(
+                      label: '音量',
+                      valueText: '$percent%',
                       value: value,
-                      // 不传 divisions = 无级调节（无节点）；连续触觉按 10ms 最小
-                      // 间隔震动太密，显式改成离散配置（与音量弹窗一致）。
-                      decoration: const M3ESliderDecoration(
-                        haptic: M3EHapticFeedback.medium,
-                        hapticConfig: M3EHapticConfig.discrete(),
-                      ),
+                      min: 0,
+                      max: 1,
                       onChanged: (double v) {
                         setState(() => _dragValue = v);
                         state.apply(player, v, persist: false);
@@ -132,6 +133,23 @@ class _PlayerVolumeSliderState extends State<PlayerVolumeSlider> {
                         setState(() => _dragValue = null);
                         state.apply(player, v, persist: true);
                       },
+                      child: M3ESlider(
+                        value: value,
+                        // 不传 divisions = 无级调节（无节点）；连续触觉按 10ms 最小
+                        // 间隔震动太密，显式改成离散配置（与音量弹窗一致）。
+                        decoration: const M3ESliderDecoration(
+                          haptic: M3EHapticFeedback.medium,
+                          hapticConfig: M3EHapticConfig.discrete(),
+                        ),
+                        onChanged: (double v) {
+                          setState(() => _dragValue = v);
+                          state.apply(player, v, persist: false);
+                        },
+                        onChangeEnd: (double v) {
+                          setState(() => _dragValue = null);
+                          state.apply(player, v, persist: true);
+                        },
+                      ),
                     )
             else
               const PlayerVolumeUnityNotice(dense: true),

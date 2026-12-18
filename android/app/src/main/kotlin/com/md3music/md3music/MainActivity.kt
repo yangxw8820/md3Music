@@ -34,6 +34,7 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.FlutterEngineCache
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import androidx.core.app.NotificationCompat
 import com.md3music.md3music.AudioPlaybackService
 import com.md3music.md3music.FloatingLyricService
 import java.io.File
@@ -72,6 +73,9 @@ class MainActivity : FlutterActivity() {
     private val RECOGNITION_CHANNEL = "com.md3music.md3music/floating_recognition"
     private val PIP_CHANNEL = "com.md3music.md3music/pip"
     private val TASK_CHANNEL = "com.md3music.md3music/task"
+    // MCP 调用结果系统通知：areEnabled / requestPermission / post 三方法。
+    private val MCP_NOTIFY_CHANNEL = "md3music/mcp_notify"
+    private var pendingNotifyPermissionResult: MethodChannel.Result? = null
     private var pendingDesktopLyricAction: String? = null
     private var folderPickerResult: SafeReplyOnceResult? = null
     private var fontPickerResult: SafeReplyOnceResult? = null
@@ -127,6 +131,10 @@ class MainActivity : FlutterActivity() {
         private const val FONT_PICKER_REQUEST_CODE = 10000
         private const val RECOGNITION_PROJECTION_REQUEST = 10001
         private const val BACKGROUND_PICKER_REQUEST_CODE = 10002
+        private const val MCP_NOTIFY_PERMISSION_REQUEST = 10003
+        // MCP 调用结果通知渠道 id 与自增通知 id（多条并存可分辨）。
+        private const val MCP_NOTIFY_CHANNEL_ID = "mcp_calls"
+        private var mcpNotifyId = 0
 
         /**
          * 桌面图标包：Dart 侧 `app_icon` 通道传的模式 → MainActivity 同包下的 launcher alias 类名。
@@ -951,6 +959,9 @@ class MainActivity : FlutterActivity() {
                         call.argument<Boolean>(FloatingLyricService.EXTRA_LOCKED)?.let {
                             putExtra(FloatingLyricService.EXTRA_LOCKED, it)
                         }
+                        call.argument<Boolean>(FloatingLyricService.EXTRA_ALLOW_HORIZONTAL_MOVE)?.let {
+                            putExtra(FloatingLyricService.EXTRA_ALLOW_HORIZONTAL_MOVE, it)
+                        }
                         call.intArg(FloatingLyricService.EXTRA_GRADIENT_START)?.let {
                             putExtra(FloatingLyricService.EXTRA_GRADIENT_START, it)
                         }
@@ -1418,9 +1429,11 @@ class MainActivity : FlutterActivity() {
         }
 
         // 注册背景图片选择器 MethodChannel
-        // 用 ACTION_OPEN_DOCUMENT 打开系统图片选择器，过滤常见图片 MIME
+        // 用 ACTION_OPEN_DOCUMENT 打开系统文件选择器；额外放开本地 MP4（视频壁纸），
+        // 通过 EXTRA_MIME_TYPES 让选择器同时列出图片与 video/mp4（type 仍是 image/*，
+        // 只有显式附加 MIME 才能列出视频，且不放开其它视频容器）。
         // 选中后原生端把 content URI 流拷贝到 filesDir/background/bg.<ext>
-        // 返回真实路径给 Dart 端用 Image.file 渲染 + PaletteGenerator 莫奈取色
+        // 返回真实路径给 Dart 端用；图片走 Image.file，.mp4 走 video_player。
         val backgroundPickerChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             BACKGROUND_PICKER_CHANNEL
@@ -1432,7 +1445,14 @@ class MainActivity : FlutterActivity() {
                     backgroundPickerResult = safe
                     val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                         addCategory(Intent.CATEGORY_OPENABLE)
-                        type = "image/*"
+                        type = "*/*"
+                        putExtra(
+                            Intent.EXTRA_MIME_TYPES,
+                            arrayOf(
+                                "image/*",
+                                "video/mp4"
+                            )
+                        )
                         addFlags(
                             Intent.FLAG_GRANT_READ_URI_PERMISSION or
                                 Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
@@ -1636,6 +1656,37 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+
+        // MCP 调用结果系统通知（Android 通知栏渠道 mcp_calls）：
+        // areEnabled 查运行时授权；requestPermission 拉系统弹窗（结果经
+        // onRequestPermissionsResult 回填）；post 建渠道 + 投递。全部 runCatching
+        // 包裹：通知能力失败绝不能影响启动或其它通道。
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, MCP_NOTIFY_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "areEnabled" -> result.success(checkMcpNotifyEnabled())
+                    "requestPermission" -> {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            pendingNotifyPermissionResult = result
+                            requestPermissions(
+                                arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),
+                                MCP_NOTIFY_PERMISSION_REQUEST,
+                            )
+                        } else {
+                            result.success(true)
+                        }
+                    }
+                    "post" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val title = args?.get("title") as? String ?: ""
+                        val body = args?.get("body") as? String ?: ""
+                        runCatching { postMcpNotify(title, body) }
+                            .onSuccess { result.success(null) }
+                            .onFailure { result.success(null) }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
     }
 
     /// 原生震动分发：把 Dart/m3e_core 传入的语义 type 映射到系统预定义
@@ -1881,7 +1932,65 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    /// 根据 content URI 推断图片扩展名（MIME → ext；取不到时用 URI 文件名后缀，再兜底 jpg）。
+    /// MCP 调用结果系统通知：运行时授权查询（Android 13+；低版本恒 true）。
+    private fun checkMcpNotifyEnabled(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+        return runCatching {
+            val nm = getSystemService(NotificationManager::class.java)
+            nm?.areNotificationsEnabled() ?: true
+        }.getOrDefault(true)
+    }
+
+    /// MCP 调用结果系统通知：投递到独立渠道 `mcp_calls`。
+    ///
+    /// 渠道刻意 IMPORTANCE_DEFAULT + setSilent(true)：AI 轮询类调用可能有数秒
+    /// 间隔的通知流，静音投递避免每次响铃/震动静默打扰，但仍保留角标与横幅可见性。
+    /// 渠道一旦创建重要性不可更改，故固定此档；通知 id 自增保证多条并存可分辨。
+    @Synchronized
+    private fun postMcpNotify(title: String, body: String) {
+        val manager = getSystemService(NotificationManager::class.java) ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = manager.getNotificationChannel(MCP_NOTIFY_CHANNEL_ID)
+            if (channel == null) {
+                manager.createNotificationChannel(
+                    NotificationChannel(
+                        MCP_NOTIFY_CHANNEL_ID,
+                        "MCP 调用结果",
+                        NotificationManager.IMPORTANCE_DEFAULT,
+                    ).apply { description = "外部 AI 客户端调用 MD3Music MCP 工具的结果通知" }
+                )
+            }
+        }
+        mcpNotifyId++
+        val builder = NotificationCompat.Builder(this, MCP_NOTIFY_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_launcher_monochrome)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setAutoCancel(true)
+            .setSilent(true)
+        runCatching { manager.notify(mcpNotifyId, builder.build()) }
+    }
+
+    /// POST_NOTIFICATIONS 申请结果回填（requestPermission 时挂起的 Result）。
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == MCP_NOTIFY_PERMISSION_REQUEST) {
+            val granted = grantResults.isNotEmpty() &&
+                grantResults[0] == PackageManager.PERMISSION_GRANTED
+            runCatching { pendingNotifyPermissionResult?.success(granted) }
+            pendingNotifyPermissionResult = null
+        }
+    }
+
+    /// 根据 content URI 推断素材扩展名（MIME → ext；取不到时用 URI 文件名后缀，再兜底 jpg）。
+    ///
+    /// 视频壁纸只接受 `video/mp4` → `mp4`；其它 video/* 一律退成 jpg，
+    /// Dart 侧按图片处理时会自然回落默认壁纸，不会去起视频解码器。
     private fun guessImageExtension(uri: Uri): String {
         return try {
             val mime = contentResolver.getType(uri)
@@ -1892,10 +2001,13 @@ class MainActivity : FlutterActivity() {
                 "image/bmp" -> "bmp"
                 "image/heic", "image/heif" -> "heic"
                 "image/svg+xml" -> "svg"
+                "video/mp4" -> "mp4"
                 else -> {
-                    uri.lastPathSegment?.substringAfterLast('.', "")
+                    val suffix = uri.lastPathSegment?.substringAfterLast('.', "")
+                        ?.lowercase()
                         ?.takeIf { it.isNotBlank() && it.length <= 5 }
-                        ?: "jpg"
+                    // 文件名后缀兜底到 mp4 时仍按视频处理；其余保持既有行为。
+                    suffix ?: "jpg"
                 }
             }
         } catch (_: Exception) {

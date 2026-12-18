@@ -105,6 +105,17 @@ const List<SettingsRelation> kSettingsRelations = [
     ),
     reason: '先在这里开启罗马音',
   ),
+  // 注音（正文上方的假名）与副行（正文下方的翻译/罗马音）是两条独立的带子，
+  // 但都属于「歌词上显示哪些附加文字」，互相指路避免用户找错地方。
+  SettingsRelation(
+    anchor: SettingsTarget(
+      category: '歌词', subpage: '歌词内容', label: '注音（Ruby）',
+    ),
+    related: SettingsTarget(
+      category: '歌词', subpage: '歌词内容', label: '副行显示范围',
+    ),
+    reason: '副行是正文下方的翻译/罗马音，注音是正文上方的假名',
+  ),
   // 桌面歌词字号独立于全局字体。
   SettingsRelation(
     anchor: SettingsTarget(

@@ -17,6 +17,7 @@ void main() {
       expect(first.port, 17888);
       expect(first.bindLan, isFalse);
       expect(first.readOnly, isFalse);
+      expect(first.notifyOnCall, isTrue);
       expect(first.token.length, greaterThan(20));
 
       // token 必须持久化，不能每次读取都变

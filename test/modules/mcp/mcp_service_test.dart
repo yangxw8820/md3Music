@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:md3music/data/models/song.dart';
@@ -129,6 +130,116 @@ void main() {
     await service.update(current.copyWith(enabled: false));
     expect(service.status, McpStatus.stopped);
     expect(service.port, 0);
+    await service.dispose();
+  });
+
+  /// MCP 调用结果系统通知：mock `md3music/mcp_notify` 通道，记录每次调用。
+  late List<Map<String, Object?>> notifyCalls;
+
+  Future<void> mockNotifyChannel() async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    notifyCalls = <Map<String, Object?>>[];
+    messenger.setMockMethodCallHandler(
+      const MethodChannel('md3music/mcp_notify'),
+      (MethodCall call) async {
+        final record = <String, Object?>{'method': call.method};
+        if (call.arguments != null) {
+          record['args'] = Map<String, Object?>.from(call.arguments as Map);
+        }
+        notifyCalls.add(record);
+        return true;
+      },
+    );
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(
+        const MethodChannel('md3music/mcp_notify'),
+        null,
+      ),
+    );
+  }
+
+  test('默认开启：recordCall 后发系统通知，标题含工具名与成功', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    FlutterSecureStorage.setMockInitialValues(<String, String>{});
+    await mockNotifyChannel();
+    final service = McpService(playerControl: _NoopPlayerControl());
+    await service.settingsReady;
+
+    service.recordCall('md3_play_song', true);
+    // 通知投递是异步平台通道往返，等它落地再断言。
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    final post = notifyCalls.lastWhere((c) => c['method'] == 'post');
+    expect((post['args'] as Map)['title'], 'MD3Music · MCP 调用');
+    expect((post['args'] as Map)['body'], contains('md3_play_song'));
+    expect((post['args'] as Map)['body'], contains('成功'));
+    await service.dispose();
+  });
+
+  test('权限未授权时走 requestPermission 且不发 post', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    FlutterSecureStorage.setMockInitialValues(<String, String>{});
+    await mockNotifyChannel();
+    // 覆盖为未授权：areEnabled 恒 false，requestPermission 也拿不到授权。
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+      const MethodChannel('md3music/mcp_notify'),
+      (MethodCall call) async {
+        notifyCalls.add(<String, Object?>{'method': call.method});
+        return false;
+      },
+    );
+    final service = McpService(playerControl: _NoopPlayerControl());
+    await service.settingsReady;
+
+    service.recordCall('md3_play_song', true);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(notifyCalls.any((c) => c['method'] == 'requestPermission'), isTrue);
+    expect(notifyCalls.any((c) => c['method'] == 'post'), isFalse);
+    await service.dispose();
+  });
+
+  test('关闭开关后 recordCall 不再发系统通知', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    FlutterSecureStorage.setMockInitialValues(<String, String>{});
+    await mockNotifyChannel();
+    final service = McpService(playerControl: _NoopPlayerControl());
+    await service.settingsReady;
+    await service.update(service.settings!.copyWith(notifyOnCall: false));
+
+    service.recordCall('md3_get_player_state', true);
+    expect(notifyCalls, isEmpty);
+    await service.dispose();
+  });
+
+  test('节流：5 秒内第二条调用不重复发通知', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    FlutterSecureStorage.setMockInitialValues(<String, String>{});
+    await mockNotifyChannel();
+    final service = McpService(playerControl: _NoopPlayerControl());
+    await service.settingsReady;
+
+    service.recordCall('md3_get_player_state', true);
+    service.recordCall('md3_get_player_state', true);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(notifyCalls.where((c) => c['method'] == 'post'), hasLength(1));
+    await service.dispose();
+  });
+
+  test('失败通知正文含工具名与失败字样', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    FlutterSecureStorage.setMockInitialValues(<String, String>{});
+    await mockNotifyChannel();
+    final service = McpService(playerControl: _NoopPlayerControl());
+    await service.settingsReady;
+
+    service.recordCall('md3_play_song', false, '{"hash": "bad-hash"}');
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    final post = notifyCalls.lastWhere((c) => c['method'] == 'post');
+    final body = (post['args'] as Map)['body'] as String;
+    expect(body, contains('md3_play_song'));
+    expect(body, contains('失败'));
+    expect(body, contains('bad-hash'));
     await service.dispose();
   });
 }

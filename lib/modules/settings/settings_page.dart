@@ -7,7 +7,6 @@ import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRoundin
 import 'package:flutter/services.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
-import 'package:md3music/core/utils/RegionWrap.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
@@ -19,7 +18,10 @@ import '../../core/services/usb_audio_service.dart';
 import '../../core/services/accompany/accompany_source.dart';
 import '../../core/services/stem_separation_service.dart';
 import '../../core/services/windows_app_lifecycle.dart';
+import '../../core/services/windows_window_controls.dart';
 
+import '../../core/a11y/a11y_slider.dart';
+import '../../core/a11y/semantic_slider.dart';
 import '../../core/build_flags.dart';
 import '../../core/platform_capabilities.dart';
 import '../../core/layout/page_title_alignment.dart';
@@ -27,13 +29,15 @@ import '../../core/layout/page_layout.dart';
 import '../../core/layout/ui_density.dart';
 import '../../core/remote/remote_slider.dart';
 import '../../core/services/app_icon_service.dart';
+import '../../core/services/artwork_quality_gate.dart';
 import '../../core/services/audio_service_io.dart';
 import '../../core/services/audio_offload_service.dart';
 import '../../core/services/volume_normalization_service.dart';
 import '../../core/services/background_image_loader.dart';
-import '../../core/services/cache_usage_service.dart';
+import '../../core/services/wallpaper_video.dart';
 import '../../core/services/car_with_service.dart';
-import '../../core/widgets/app_background.dart' show kDefaultWallpaperAsset;
+import '../../core/widgets/app_background.dart'
+    show kDefaultWallpaperAsset, WallpaperVideoHolder;
 import '../../core/services/custom_font_loader.dart';
 import '../../core/utils/app_toast.dart';
 import '../../core/utils/app_haptics.dart';
@@ -263,12 +267,17 @@ class _SettingsPageState extends State<SettingsPage>
   // 平衡行换行：AM / MD 各一套独立偏好（key 不同，互不影响）
   bool _lyricLineBalanceAm = false;
   bool _lyricLineBalanceMd3 = false;
+  // 中英文自动间距（P2-3）：当前仅 AM 歌词接入
+  bool _lyricAutoSpaceAm = true;
   // 副行（翻译 / 罗马音）显示范围：AM 与 MD3 两张播放页共用同一份偏好
   LyricAuxScope _lyricAuxScope = LyricAuxScope.currentLine;
   // 屏蔽歌词作者信息（参考 EchoMusic 歌词过滤）：开启后播放页/桌面歌词等
   // 显示面剔除在线歌词头部的「作者 - 歌名」首行、作词/作曲等制作名单与
   // 版权声明行，只显示纯歌词。
   bool _hideLyricCredits = false;
+  // 注音（Ruby / 振假名）总开关：日语歌词汉字上方的小字读音。
+  // 与副行（翻译/罗马音，正文下方）是两条独立的带子，故单独一项。
+  bool _showRuby = LyricPreferences.defaultShowRuby;
   // 自定义过滤正则（空串 = 内置默认规则）
   String _lyricCreditPattern = '';
   String _appVersion = '';
@@ -358,10 +367,6 @@ class _SettingsPageState extends State<SettingsPage>
   bool _depthCoverNeuralInpaint = true;
   // 深度图缓存占用（字节，仅统计可重建的分层/深度图）
   int _depthCacheBytes = 0;
-  // 缓存占用快照（总量 / 图片 / 歌曲 / 其他）与两个上限
-  CacheUsage _cacheUsage = const CacheUsage();
-  bool _cacheUsageLoading = false;
-  int _songCacheCapMb = SettingsRepository.defaultSongCacheCapMb;
   // 魅族 Flyme 状态栏歌词：仅 Flyme 设备显示（原生把歌词贴到媒体通知 tickerText 上）
   bool _flymeStatusBarLyricEnabled = false;
   bool _flymeStatusBarLyricSupported = false;
@@ -465,6 +470,9 @@ class _SettingsPageState extends State<SettingsPage>
   bool _playlistAlphabetIndexBar = false;
   // 歌单封面连贯过渡（列表卡片封面飞向详情页头）总开关：默认开启
   bool _playlistCoverTransition = true;
+  // Windows「窗口关闭行为」：true = 缩到状态栏（隐藏窗口到托盘），
+  // false = 直接退出（点关闭按钮即走完整退出序列）。仅 Windows 显示。
+  bool _windowsCloseToTray = true;
   // 悬浮播放器的进度指示（沿胶囊内缘包边一圈）：默认开启
   bool _secondaryPlayerProgress = true;
   double _secondaryPlayerOpacity = 1.0;
@@ -908,8 +916,6 @@ class _SettingsPageState extends State<SettingsPage>
     // 读取 3D 封面深度图缓存占用
     final depthCacheBytes = await DepthCoverService.instance.cache
         .cacheSizeBytes();
-    // 缓存上限（图片 / 歌曲各自独立配额）
-    final songCacheCapMb = await _settingsRepository.getSongCacheCapMb();
     // 读取锁屏歌词开关
     final lockScreenLyricEnabled = await _settingsRepository
         .getLockScreenLyricEnabled();
@@ -1030,6 +1036,8 @@ class _SettingsPageState extends State<SettingsPage>
         .getSecondaryPlayerOnPrimary();
     final hideNavBarOnSecondary = await _settingsRepository
         .getHideNavBarOnSecondaryPages();
+    final windowsCloseToTray = await _settingsRepository
+        .getWindowsCloseToTrayEnabled();
     final viperMasterEnabled = await _settingsRepository
         .getViperMasterEnabled();
     final viperTapeQualityEnabled = await _settingsRepository
@@ -1069,6 +1077,7 @@ class _SettingsPageState extends State<SettingsPage>
       kSecondaryPlayerOpacity.value = secondaryPlayerOpacity;
       _secondaryPlayerOnPrimary = secondaryPlayerOnPrimary;
       _hideNavBarOnSecondary = hideNavBarOnSecondary;
+      _windowsCloseToTray = windowsCloseToTray;
       _useDynamicColor = useDynamicColor;
       _useCoverSeedColor = useCoverSeedColor;
       _useAmStylePlayer = useAmStylePlayer;
@@ -1098,7 +1107,9 @@ class _SettingsPageState extends State<SettingsPage>
       _lyricFillStyle = LyricPreferences.instance.fillStyle;
       _lyricLineBalanceAm = LyricPreferences.instance.lineBalance;
       _lyricLineBalanceMd3 = Md3LyricPreferences.instance.lineBalance;
+      _lyricAutoSpaceAm = LyricPreferences.instance.autoSpace;
       _hideLyricCredits = LyricPreferences.instance.hideLyricCredits;
+      _showRuby = LyricPreferences.instance.showRuby;
       _lyricCreditPattern = LyricPreferences.instance.creditPattern;
       _lyricAuxScope = LyricPreferences.instance.auxScope;
       _bluetoothLyricEnabled = bluetoothLyricEnabled;
@@ -1108,7 +1119,6 @@ class _SettingsPageState extends State<SettingsPage>
       _coverShadowStrength = coverShadowStrength;
       _depthCoverNeuralInpaint = depthCoverNeuralInpaint;
       _depthCacheBytes = depthCacheBytes;
-      _songCacheCapMb = songCacheCapMb;
       // 同步全局开关信号（播放页若在场即时响应；播放页 host 首次加载也读它）
       DepthCoverService.enabledSignal.value = depthCoverEnabled;
       _lockScreenLyricEnabled = lockScreenLyricEnabled;
@@ -1185,39 +1195,6 @@ class _SettingsPageState extends State<SettingsPage>
     });
     // 同步到全局开关，让已挂载的 MiniPlayer 实例实时响应
     miniPlayerSwipeSwitchEnabled.value = miniPlayerSwipeSwitch;
-    // 缓存占用要扫磁盘，放在快照 setState 之后异步刷新，不拖慢设置页首帧
-    unawaited(_refreshCacheUsage());
-  }
-
-  /// 重新统计缓存占用（图片 / 歌曲 / 其他）。
-  Future<void> _refreshCacheUsage() async {
-    if (!mounted) return;
-    setState(() => _cacheUsageLoading = true);
-    try {
-      final usage = await CacheUsageService.instance.compute();
-      if (!mounted) return;
-      setState(() {
-        _cacheUsage = usage;
-        _cacheUsageLoading = false;
-      });
-    } catch (error) {
-      debugPrint('[SettingsPage] 统计缓存占用失败：$error');
-      if (mounted) setState(() => _cacheUsageLoading = false);
-    }
-  }
-
-  /// 写入歌曲上限并立即生效；0 = 不使用歌曲缓存（关闭代理 + 清空）。
-  Future<void> _applySongCacheCap(int sizeMb) async {
-    await _settingsRepository.setSongCacheCapMb(sizeMb);
-    if (sizeMb <= 0) {
-      await CacheUsageService.instance.disableSongCache();
-      if (mounted) showToast('已关闭歌曲缓存并清空');
-    } else {
-      await CacheUsageService.instance.enableSongCache(
-        sizeMb * CacheUsageService.bytesPerMb,
-      );
-    }
-    await _refreshCacheUsage();
   }
 
   void _onAudioFocusModeChanged(AudioFocusInterruptionMode mode) {
@@ -1485,6 +1462,8 @@ class _SettingsPageState extends State<SettingsPage>
               ? glassBackLeading(context)
               : AppIconButton(
                   icon: const Icon(Icons.arrow_back),
+                  // a11y: 设置二级页的返回按钮缺名字，读屏只会念「按钮」。
+                  tooltip: '返回',
                   onPressed: level == SettingsLevel.subpage
                       ? _closeSubpage
                       : _closeSection,
@@ -2413,9 +2392,6 @@ class _SettingsPageState extends State<SettingsPage>
   /// `glassPillStyleOf`），填充改透明让外层成为可视层；输入行为、中文输入菜单、
   /// 清除键全部沿用原 `TextField` 真身。关闭玻璃时逐像素沿用原样式。
   Widget _buildSearchField(ColorScheme colorScheme) {
-    if (kTvBuild) {
-      return SizedBox.shrink();
-    }
     final bool glass = kLiquidGlassSupported && kLiquidGlassEnabled.value;
     final Widget field = TextField(
       controller: _searchController,
@@ -2430,6 +2406,8 @@ class _SettingsPageState extends State<SettingsPage>
             ? null
             : AppIconButton(
                 icon: const Icon(Icons.close),
+                // a11y: 清空搜索框的图标缺名字。
+                tooltip: '清除搜索',
                 onPressed: () {
                   _searchController.clear();
                   setState(() => _searchQuery = '');
@@ -2989,6 +2967,22 @@ class _SettingsPageState extends State<SettingsPage>
             ],
           ),
         ),
+        // 注音（Ruby / 振假名）总开关。日语歌词的汉字上方会挂一行小字读音，
+        // 它是**正文上方**的一条独立带子（副行翻译/罗马音在正文下方），
+        // 因此不能并进「副行显示范围」。此前没有入口能关掉它，只能靠歌词源
+        // 恰好不带假名；本项补上。关闭后注音带高度归零、行距同步收紧。
+        // search: 注音 振假名 ruby 假名 读音 关闭 隐藏 上方小字
+        AppSwitchTile(
+          title: const Text('注音（Ruby）'),
+          subtitle: const Text(
+            '日语歌词在汉字上方显示假名读音；关闭后不再显示，行距同步收紧',
+          ),
+          value: _showRuby,
+          onChanged: (v) {
+            setState(() => _showRuby = v);
+            LyricPreferences.instance.setShowRuby(v);
+          },
+        ),
         // 屏蔽歌词作者信息（参考 EchoMusic 歌词过滤）
         // search: 屏蔽 隐藏 过滤 制作名单 版权声明 作词 作曲 纯歌词
         AppSwitchTile(
@@ -3284,7 +3278,8 @@ class _SettingsPageState extends State<SettingsPage>
                           .read<CarModeProvider>()
                           .setPanelRatio(value / 100),
                     )
-                  : M3ESlider(
+                  : A11ySlider(
+                    semanticLabel: '车机面板尺寸占比',
                       decoration: const M3ESliderDecoration(
                         // 显式给 hapticConfig：M3ESlider 在 divisions == null 时默认取
                         // M3EHapticConfig.continuous()（10ms 最小间隔 + 2% 阈值），
@@ -3356,7 +3351,8 @@ class _SettingsPageState extends State<SettingsPage>
                                   .read<CarModeProvider>()
                                   .setDockClearance(value),
                             )
-                          : M3ESlider(
+                          : A11ySlider(
+                            semanticLabel: '车机 Dock 避让高度',
                               decoration: const M3ESliderDecoration(
                                 haptic: M3EHapticFeedback.medium,
                                 hapticConfig: M3EHapticConfig.discrete(),
@@ -4296,7 +4292,43 @@ class _SettingsPageState extends State<SettingsPage>
               // 立即生效：主布局订阅该判定源，重建 ResponsiveScaffold。
               kNavBarScrollCollapseEnabled.value = value;
               _settingsRepository.setNavBarScrollCollapseEnabled(value);
+              // 互斥：打开本项时关掉「播放条下沉为胶囊」（两者共用同一套导航栏
+              // 跟手收起，区别只在播放条是否变形）。
+              if (value && kMiniPlayerScrollSinkEnabled.value) {
+                kMiniPlayerScrollSinkEnabled.value = false;
+                _settingsRepository.setMiniPlayerScrollSinkEnabled(false);
+              }
             },
+          ),
+        ),
+        // search: 播放条下沉 胶囊 滚动 迷你播放条 miniplayer sink capsule
+        // **只在液态玻璃开启时可用**：玻璃关时整项置灰（onChanged=null 真正禁用），
+        // 免得「开了没反应」—— 该效果（胶囊下沉 / 左右内收 / 两端圆钮）只在玻璃
+        // 形态下存在。订阅玻璃开关，让置灰与文案即时跟随（与「悬浮迷你播放器」同款）。
+        ValueListenableBuilder<bool>(
+          valueListenable: kLiquidGlassEnabled,
+          builder: (context, glassEnabled, _) => ValueListenableBuilder<bool>(
+            valueListenable: kMiniPlayerScrollSinkEnabled,
+            builder: (context, sinkEnabled, _) => AppSwitchTile(
+              title: const Text('滚动时播放条下沉'),
+              subtitle: (kLiquidGlassSupported && glassEnabled)
+                  ? const Text('向上滑动时悬浮胶囊随 Dock 一起沉到屏幕底部，两端换成当前页与「我的」圆钮')
+                  : const Text('需先开启液态玻璃 UI'),
+              value: sinkEnabled,
+              onChanged: (kLiquidGlassSupported && glassEnabled)
+                  ? (value) {
+                      kMiniPlayerScrollSinkEnabled.value = value;
+                      _settingsRepository.setMiniPlayerScrollSinkEnabled(value);
+                      // 互斥：打开本项时关掉「滚动时收起导航栏」。
+                      if (value && kNavBarScrollCollapseEnabled.value) {
+                        kNavBarScrollCollapseEnabled.value = false;
+                        _settingsRepository.setNavBarScrollCollapseEnabled(
+                          false,
+                        );
+                      }
+                    }
+                  : null,
+            ),
           ),
         ),
         // ⑤ 桌面布局：侧栏外壳总开关（默认关，开启后横竖屏皆用）
@@ -4444,7 +4476,8 @@ class _SettingsPageState extends State<SettingsPage>
                                   ? _setSecondaryPlayerOpacity
                                   : null,
                             )
-                          : M3ESlider(
+                          : A11ySlider(
+                            semanticLabel: '悬浮播放器透明度',
                               value: _secondaryPlayerOpacity,
                               min: 0.2,
                               max: 1.0,
@@ -4472,6 +4505,40 @@ class _SettingsPageState extends State<SettingsPage>
             ],
           ),
         ),
+        // Windows「窗口关闭行为」：缩到状态栏 / 直接退出二选一（仅 Windows 显示）。
+        // 「缩到状态栏」= 隐藏窗口到托盘、进程常驻（升级前行为，默认）；
+        // 「直接退出」= 点关闭按钮即走托盘菜单「退出」同一握手（停播放落盘 →
+        // 停本地服务 → 进程退出）。切换即时生效，无需重启。
+        if (Platform.isWindows) ...[
+          _buildGroupLabel('窗口关闭行为', colorScheme),
+          // search-item: 缩到状态栏 | 窗口关闭行为 关闭按钮 缩到托盘 状态栏 最小化 后台常驻
+          // search-item: 直接退出 | 窗口关闭行为 关闭按钮 直接退出 退出应用 关闭应用
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
+            child: M3EToggleButtonGroup(
+              actions: const [
+                M3EToggleButtonGroupAction(
+                  label: Text('缩到状态栏'),
+                  icon: Icon(Icons.minimize),
+                ),
+                M3EToggleButtonGroupAction(
+                  label: Text('直接退出'),
+                  icon: Icon(Icons.power_settings_new),
+                ),
+              ],
+              selectedIndex: _windowsCloseToTray ? 0 : 1,
+              onSelectedIndexChanged: (index) {
+                if (index == null) return;
+                final toTray = index == 0;
+                setState(() => _windowsCloseToTray = toTray);
+                // 持久化 + 即时下发原生（WM_CLOSE 分支按此值分流）。
+                // ignore: discarded_futures
+                _settingsRepository.setWindowsCloseToTrayEnabled(toTray);
+                WindowsWindowControls.setCloseToTray(toTray);
+              },
+            ),
+          ),
+        ],
         // ⑦ 预测性返回手势：系统返回手势期间预览上一页（仅 Android 14+ 手势导航生效）
         //桌面端（Windows/macOS/Linux）没有 Android 的系统返回手势导航，
         // 该开关永远不生效，整块隐藏而不是显示"仅 Android 支持"的死开关。
@@ -4525,6 +4592,9 @@ class _SettingsPageState extends State<SettingsPage>
         _backgroundImagePath != null &&
         _backgroundImagePath!.isNotEmpty &&
         File(_backgroundImagePath!).existsSync();
+    // 视频壁纸（本地 MP4）：预览与全局层都走同一个共享控制器。
+    final isVideoPreview = hasImage &&
+        WallpaperVideo.isVideoPath(_backgroundImagePath);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -4539,8 +4609,9 @@ class _SettingsPageState extends State<SettingsPage>
             themeProvider.setUseBackgroundImage(v);
           },
         ),
-        // 图片本身：选图 → 预览 → 清除 → 模糊 → 透明度（先有图，再调图）
-        // 标题随是否已选图切换，索引固定按「选择背景图片」登记
+        // 素材本身：选择 → 预览 → 清除 → 模糊 → 透明度（先有素材，再调）
+        // 标题固定按「选择背景图片」登记；不在文案里宣传视频，仅是选择器本身
+        // 接受本地 mp4（不引导、不推荐）。
         // search-item: 选择背景图片 | 背景 图片 选择 更换
         ListTile(
           leading: const Icon(Icons.image_outlined),
@@ -4563,24 +4634,31 @@ class _SettingsPageState extends State<SettingsPage>
               width: double.infinity,
               child: Opacity(
                 opacity: _backgroundOpacity,
-                child: ImageFiltered(
-                  imageFilter: ImageFilter.blur(
-                    sigmaX: tvBlurSigma(_backgroundBlur),
-                    sigmaY: tvBlurSigma(_backgroundBlur),
-                  ),
-                  child: hasImage
-                      ? Image.file(
-                          File(_backgroundImagePath!),
-                          fit: BoxFit.cover,
-                          // 限制解码宽度，避免选高分辨率照片时全尺寸解码导致内存峰值闪退
-                          cacheWidth: 800,
-                        )
-                      : Image.asset(
-                          kDefaultWallpaperAsset,
-                          fit: BoxFit.cover,
-                          cacheWidth: 800,
+                // 视频壁纸不套高斯模糊：全屏外部纹理逐帧高斯是稳定掉帧源，
+                // 且 `ImageFiltered` 对 `Texture` 的采样在部分后端不生效。
+                child: isVideoPreview
+                    ? WallpaperVideoHolder(
+                        path: _backgroundImagePath!,
+                        cacheWidth: 800,
+                      )
+                    : ImageFiltered(
+                        imageFilter: ImageFilter.blur(
+                          sigmaX: tvBlurSigma(_backgroundBlur),
+                          sigmaY: tvBlurSigma(_backgroundBlur),
                         ),
-                ),
+                        child: hasImage
+                            ? Image.file(
+                                File(_backgroundImagePath!),
+                                fit: BoxFit.cover,
+                                // 限制解码宽度，避免选高分辨率照片时全尺寸解码导致内存峰值闪退
+                                cacheWidth: 800,
+                              )
+                            : Image.asset(
+                                kDefaultWallpaperAsset,
+                                fit: BoxFit.cover,
+                                cacheWidth: 800,
+                              ),
+                      ),
               ),
             ),
           ),
@@ -4619,7 +4697,8 @@ class _SettingsPageState extends State<SettingsPage>
                         onChanged: (v) => setState(() => _backgroundBlur = v),
                         onChangeEnd: (v) => themeProvider.setBackgroundBlur(v),
                       )
-                    : M3ESlider(
+                    : A11ySlider(
+                      semanticLabel: '界面背景模糊',
                         value: _backgroundBlur,
                         min: 0,
                         max: 30,
@@ -4671,7 +4750,8 @@ class _SettingsPageState extends State<SettingsPage>
                           themeProvider.setBackgroundOpacity(v);
                         },
                       )
-                    : M3ESlider(
+                    : A11ySlider(
+                      semanticLabel: '界面背景透明度',
                         value: _backgroundOpacity,
                         min: 0.2,
                         max: 1.0,
@@ -4759,7 +4839,8 @@ class _SettingsPageState extends State<SettingsPage>
                               onChangeEnd: (v) =>
                                   themeProvider.setTextShadowBlur(v),
                             )
-                          : M3ESlider(
+                          : A11ySlider(
+                            semanticLabel: '文字阴影模糊',
                               value: _textShadowBlur,
                               min: AppTheme.minTextShadowBlur,
                               max: AppTheme.maxTextShadowBlur,
@@ -4772,7 +4853,8 @@ class _SettingsPageState extends State<SettingsPage>
                               onChangeEnd: (v) =>
                                   themeProvider.setTextShadowBlur(v),
                             ))
-                    : M3ESlider(
+                    : A11ySlider(
+                      semanticLabel: '文字阴影模糊',
                         value: _textShadowBlur,
                         min: AppTheme.minTextShadowBlur,
                         max: AppTheme.maxTextShadowBlur,
@@ -4804,7 +4886,10 @@ class _SettingsPageState extends State<SettingsPage>
     );
   }
 
-  /// 打开系统图片选择器选择背景图；选中后应用路径（app.dart 桥接自动莫奈取色）。
+  /// 打开系统素材选择器选择背景图；选中后应用路径（app.dart 桥接自动莫奈取色）。
+  ///
+  /// 选择器顺带接受本地 mp4，但**不提示、不宣传**：视频壁纸只做被动支持，
+  /// 界面上不引导使用。
   Future<void> _pickBackgroundImage() async {
     final path = await BackgroundImageLoader.pickBackgroundImage();
     if (path == null || path.isEmpty || !mounted) return;
@@ -4813,7 +4898,10 @@ class _SettingsPageState extends State<SettingsPage>
     BackgroundImageLoader.cleanUpExcept(path);
     setState(() => _backgroundImagePath = path);
     await context.read<ThemeProvider>().setBackgroundImagePath(path);
-    showToast('背景图片已设置，已自动莫奈取色', long: true);
+    // 视频路径不弹任何「已设置」提示，避免变成对视频壁纸的引导。
+    if (!WallpaperVideo.isVideoPath(path)) {
+      showToast('背景图片已设置，已自动莫奈取色', long: true);
+    }
   }
 
   /// 清除背景图片：删除本地文件并回到内置默认壁纸（开关保持开启，
@@ -5033,7 +5121,8 @@ class _SettingsPageState extends State<SettingsPage>
                               onChangeEnd: (value) =>
                                   _persistWidePaneMargin(),
                             )
-                          : M3ESlider(
+                          : A11ySlider(
+                            semanticLabel: '宽屏边距',
                               decoration: const M3ESliderDecoration(
                                 haptic: M3EHapticFeedback.medium,
                                 // 显式给 hapticConfig：M3ESlider 在 divisions == null
@@ -5198,6 +5287,23 @@ class _SettingsPageState extends State<SettingsPage>
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         const Gap(AppSpacing.sm),
+        // search: 降低封面画质 400 1440 高清 缩略图 省流 流量
+        ValueListenableBuilder<bool>(
+          valueListenable: artwork400OnlyEnabled,
+          builder: (context, value, _) {
+            return AppSwitchTile(
+              title: const Text('降低封面画质为400x400'),
+              subtitle: const Text('默认封面画质为1440x1440，缩略图400x400'),
+              value: value,
+              onChanged: (enabled) {
+                // ignore: discarded_futures
+                _settingsRepository.setReduceArtworkQualityTo400Enabled(
+                  enabled,
+                );
+              },
+            );
+          },
+        ),
         // 模拟预览卡已移除：封面阴影/3D 视差请用顶栏「预览真实播放页」查看。
         // search: 双击 跳转
         AppSwitchTile(
@@ -5256,7 +5362,8 @@ class _SettingsPageState extends State<SettingsPage>
                     );
                   },
                 )
-              : M3ESlider(
+              : A11ySlider(
+                semanticLabel: '封面阴影强度',
                   decoration: const M3ESliderDecoration(
                     haptic: M3EHapticFeedback.medium,
                     hapticConfig: M3EHapticConfig.discrete(),
@@ -5305,7 +5412,8 @@ class _SettingsPageState extends State<SettingsPage>
                         );
                       },
                     )
-                  : M3ESlider(
+                  : A11ySlider(
+                    semanticLabel: '3D 封面强度',
                       decoration: const M3ESliderDecoration(
                         haptic: M3EHapticFeedback.medium,
                         hapticConfig: M3EHapticConfig.discrete(),
@@ -5595,6 +5703,21 @@ class _SettingsPageState extends State<SettingsPage>
                   Md3LyricPreferences.instance.setLineBalance(v);
                 },
         ),
+        // 中英文自动间距（P2-3）：CJK 与拉丁/数字之间插入全角间距，
+        // 让「我 love 你」这类混排行有 AM 式呼吸感。不改源歌词文本。
+        // 仅 AM 歌词支持（MD3 歌词走另一套换行实现，本项未接入）。
+        // search: 自动间距 自动空格 中英 混排 间距 排版
+        AppSwitchTile(
+          title: const Text('中英文自动间距（Apple 风格）'),
+          subtitle: const Text('中英文混排时自动留出间隔，不修改歌词原文'),
+          value: _lyricAutoSpaceAm,
+          onChanged: _useAmStylePlayer
+              ? (v) {
+                  setState(() => _lyricAutoSpaceAm = v);
+                  LyricPreferences.instance.setAutoSpace(v);
+                }
+              : null,
+        ),
         // 歌词省电模式：AM 播放器歌词界面锁定 60fps，上下滑动歌词时临时解锁。
         // 排在特效末尾：它是上面几项高功耗特效的性能兜底。
         // search: 省电 限帧
@@ -5717,7 +5840,8 @@ class _SettingsPageState extends State<SettingsPage>
                       context.read<ThemeProvider>().setAmPlayerBlur(v);
                     },
                   )
-                : M3ESlider(
+                : A11ySlider(
+                  semanticLabel: '播放页背景模糊',
                     // 控件统一用 md3e_core 的无节点 M3ESlider（不传 divisions）。
                     // 显式给 hapticConfig：divisions == null 时 M3ESlider 默认取
                     // continuous（10ms 间隔 + 2% 阈值），拖动会以最高约 100 次/秒
@@ -5848,7 +5972,8 @@ class _SettingsPageState extends State<SettingsPage>
                           MusicHapticsService.instance.setOffset(ms);
                         },
                       )
-                    : M3ESlider(
+                    : A11ySlider(
+                      semanticLabel: '节奏偏移',
                         decoration: kFreeSliderDecoration,
                         value: _musicHapticsOffset.toDouble(),
                         min: 0,
@@ -6946,7 +7071,8 @@ class _SettingsPageState extends State<SettingsPage>
               leading:
                   Icon(Icons.speed_outlined, color: colorScheme.primary),
               title: const Text('弹幕速度'),
-              subtitle: M3ESlider(
+              subtitle: A11ySlider(
+                semanticLabel: 'MV 弹幕速度',
                 decoration: const M3ESliderDecoration(
                   haptic: M3EHapticFeedback.medium,
                 ),
@@ -7007,7 +7133,8 @@ class _SettingsPageState extends State<SettingsPage>
                     leading: Icon(Icons.speed_outlined,
                         color: colorScheme.primary),
                     title: const Text('弹幕速度'),
-                    subtitle: M3ESlider(
+                    subtitle: A11ySlider(
+                      semanticLabel: '弹幕速度',
                       decoration: const M3ESliderDecoration(
                         haptic: M3EHapticFeedback.medium,
                       ),
@@ -7032,7 +7159,8 @@ class _SettingsPageState extends State<SettingsPage>
                     leading: Icon(Icons.opacity_outlined,
                         color: colorScheme.primary),
                     title: const Text('弹幕透明度'),
-                    subtitle: M3ESlider(
+                    subtitle: A11ySlider(
+                      semanticLabel: '弹幕透明度',
                       decoration: const M3ESliderDecoration(
                         haptic: M3EHapticFeedback.medium,
                       ),
@@ -7513,7 +7641,8 @@ class _SettingsPageState extends State<SettingsPage>
                           MusicHapticsService.instance.setOffset(ms);
                         },
                       )
-                    : M3ESlider(
+                    : A11ySlider(
+                      semanticLabel: '节奏偏移',
                         decoration: kFreeSliderDecoration,
                         value: _musicHapticsOffset.toDouble(),
                         min: 0,
@@ -7721,33 +7850,6 @@ class _SettingsPageState extends State<SettingsPage>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // search: 缓存 占用 大小 统计
-        _buildGroupLabel('缓存占用', colorScheme, first: true),
-        _buildCacheUsageCard(colorScheme),
-        _buildGroupLabel('缓存上限', colorScheme),
-        _buildCacheCapSlider(
-          colorScheme,
-          // search: 歌曲 缓存 上限 边听边存 关闭 不使用
-          title: '歌曲缓存上限',
-          subtitle: '在线歌曲边听边存；已缓存的歌再次播放时不走网络（0 = 不使用）',
-          valueMb: _songCacheCapMb,
-          onChanged: (value) => setState(() => _songCacheCapMb = value),
-          onChangeEnd: _applySongCacheCap,
-        ),
-        _settingsDescription(
-          context,
-          '设为 0 表示不使用该缓存：会立即清空已缓存的文件，之后不再写入'
-          '（歌曲改为直接连网播放）。'
-          '非 0 时达到上限按「最久未使用」自动清理；正在播放的歌曲不会被清理。'
-          '「其他」包含 3D 封面深度图与远程存储下载缓存，只统计、不参与上限。',
-          colorScheme,
-          padding: const EdgeInsets.fromLTRB(
-            AppSpacing.lg,
-            0,
-            AppSpacing.lg,
-            AppSpacing.sm,
-          ),
-        ),
         _buildGroupLabel('本地服务', colorScheme, first: true),
         // 原「在线音乐」页内容：本地 Rust 服务器状态与重启入口
         // search: 接口 本地服务器 api 在线音乐
@@ -7795,29 +7897,9 @@ class _SettingsPageState extends State<SettingsPage>
           ),
         ),
         _buildGroupLabel('存储维护', colorScheme),
-        // search: 图片 缓存 清除
+        // search: 缓存 清除
         ListTile(
-          title: const Text('清除图片缓存'),
-          subtitle: const Text('删除全部网络图片，封面查看时会重新下载'),
-          leading: Icon(
-            Icons.image_not_supported_outlined,
-            color: colorScheme.primary,
-          ),
-          onTap: _confirmClearImageCache,
-        ),
-        // search: 歌曲 缓存 清除 边听边存
-        ListTile(
-          title: const Text('清除歌曲缓存'),
-          subtitle: const Text('删除已缓存的在线歌曲，正在播放的不会被删除'),
-          leading: Icon(
-            Icons.music_off_outlined,
-            color: colorScheme.tertiary,
-          ),
-          onTap: _confirmClearSongCache,
-        ),
-        // search: 缓存 清除 全部
-        ListTile(
-          title: const Text('清除全部缓存'),
+          title: const Text('清除缓存'),
           leading: Icon(Icons.delete_outline, color: colorScheme.error),
           onTap: () => _showClearCacheDialog(),
         ),
@@ -7829,244 +7911,6 @@ class _SettingsPageState extends State<SettingsPage>
         ),
       ],
     );
-  }
-
-  /// 缓存占用概览卡：总量 + 图片/歌曲/其他三项明细。
-  Widget _buildCacheUsageCard(ColorScheme colorScheme) {
-    final textTheme = Theme.of(context).textTheme;
-    final usage = _cacheUsage;
-    return Container(
-      margin: const EdgeInsets.fromLTRB(
-        AppSpacing.lg,
-        0,
-        AppSpacing.lg,
-        AppSpacing.sm,
-      ),
-      padding: const EdgeInsets.all(AppSpacing.lg),
-      decoration: BoxDecoration(
-        color: colorScheme.surfaceContainerLow,
-        borderRadius: AppRadius.lgAll,
-        border: Border.all(color: colorScheme.outlineVariant.withValues(alpha: 0.4)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      '总占用',
-                      style: textTheme.bodySmall?.copyWith(
-                        color: colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      CacheUsage.formatBytes(usage.totalBytes),
-                      style: textTheme.headlineSmall?.copyWith(
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              if (_cacheUsageLoading)
-                // 刻意不用无限循环的进度指示器：设置页会被 pumpAndSettle
-                // 驱动，持续动画会让「等界面静止」的用例永远等不到静止。
-                Padding(
-                  padding: const EdgeInsets.only(top: 8, right: 8),
-                  child: Text(
-                    '统计中…',
-                    style: textTheme.labelSmall?.copyWith(
-                      color: colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                )
-              else
-                IconButton(
-                  tooltip: '重新统计',
-                  onPressed: _refreshCacheUsage,
-                  icon: const Icon(Icons.refresh, size: 20),
-                ),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.md),
-          Row(
-            children: [
-              _buildCacheStat('图片', usage.imageBytes, colorScheme.primary),
-              _buildCacheStat('歌曲', usage.songBytes, colorScheme.tertiary),
-              _buildCacheStat('其他', usage.otherBytes, colorScheme.outline),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildCacheStat(String label, int bytes, Color color) {
-    final textTheme = Theme.of(context).textTheme;
-    return Expanded(
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Container(
-            margin: const EdgeInsets.only(top: 5),
-            width: 8,
-            height: 8,
-            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-          ),
-          const SizedBox(width: 6),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  label,
-                  style: textTheme.labelSmall?.copyWith(
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
-                ),
-                Text(
-                  CacheUsage.formatBytes(bytes),
-                  style: textTheme.titleSmall,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  /// 上限滑条：拖动只改内存，松手才落盘并立即按新上限淘汰。
-  Widget _buildCacheCapSlider(
-    ColorScheme colorScheme, {
-    required String title,
-    required String subtitle,
-    required int valueMb,
-    required ValueChanged<int> onChanged,
-    required Future<void> Function(int) onChangeEnd,
-  }) {
-    final textTheme = Theme.of(context).textTheme;
-    final min = SettingsRepository.minCacheCapMb.toDouble();
-    final max = SettingsRepository.maxCacheCapMb.toDouble();
-    final value = valueMb.toDouble().clamp(min, max);
-    final divisions = ((max - min) / 100).round();
-    // 0 = 不使用该类缓存（最小值已放开到 0）
-    final label = valueMb <= 0
-        ? '不使用'
-        : valueMb >= 1024
-        ? '${(valueMb / 1024).toStringAsFixed(valueMb % 1024 == 0 ? 0 : 1)} GB'
-        : '$valueMb MB';
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(
-        AppSpacing.lg,
-        0,
-        AppSpacing.lg,
-        AppSpacing.xs,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(child: Text(title, style: textTheme.bodyLarge)),
-              Text(
-                label,
-                style: textTheme.bodyMedium?.copyWith(
-                  color: colorScheme.primary,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 2),
-          Text(
-            subtitle,
-            style: textTheme.bodySmall?.copyWith(
-              color: colorScheme.onSurfaceVariant,
-            ),
-          ),
-          kTvBuild
-              ? RemoteSlider(
-                  value: value,
-                  min: min,
-                  max: max,
-                  divisions: divisions,
-                  label: label,
-                  onChanged: (v) => onChanged(v.round()),
-                  onChangeEnd: (v) => onChangeEnd(v.round()),
-                )
-              : M3ESlider(
-                  decoration: const M3ESliderDecoration(
-                    haptic: M3EHapticFeedback.medium,
-                    hapticConfig: M3EHapticConfig.discrete(),
-                  ),
-                  value: value,
-                  min: min,
-                  max: max,
-                  divisions: divisions,
-                  label: label,
-                  onChanged: (v) => onChanged(v.round()),
-                  onChangeEnd: (v) => onChangeEnd(v.round()),
-                ),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _confirmClearImageCache() async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('清除图片缓存'),
-        content: const Text('将删除全部已缓存的网络图片，之后查看时重新下载。'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('清除'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true) return;
-    await CacheUsageService.instance.clearImageCache();
-    await _refreshCacheUsage();
-    if (mounted) showToast('已清除图片缓存');
-  }
-
-  Future<void> _confirmClearSongCache() async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('清除歌曲缓存'),
-        content: const Text('将删除已缓存的在线歌曲（正在播放的除外），之后播放会重新下载。'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('清除'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true) return;
-    await CacheUsageService.instance.clearSongCache();
-    await _refreshCacheUsage();
-    if (mounted) showToast('已清除歌曲缓存');
   }
 
   Future<void> _showDataMigrationDialog() async {
@@ -8138,12 +7982,6 @@ class _SettingsPageState extends State<SettingsPage>
       } else {
         await _settingsRepository.resetAllSettingsToDefaults();
       }
-      // 上限键也被一并删掉了：把运行时状态同步回默认值。
-      // 否则之前把上限设成 0 关掉的缓存，要等到下次启动才会恢复。
-      await CacheUsageService.instance.applyLimits(
-        imageCapMb: SettingsRepository.defaultImageCacheCapMb,
-        songCapMb: SettingsRepository.defaultSongCacheCapMb,
-      );
       showToast('所有设置已还原，登录状态已保留，请重启应用后使用', long: true);
     } catch (error) {
       showToast('还原设置失败：$error', long: true);
@@ -8462,21 +8300,14 @@ class _SettingsPageState extends State<SettingsPage>
 
   Future<void> _doClearCache() async {
     try {
-      // 1. 清图片缓存（走 flutter_cache_manager 官方接口，索引与文件一起清）
-      await CacheUsageService.instance.clearImageCache();
-      // 清歌曲边听边存缓存：按条目删除，跳过正在播放的那首，
-      //    避免把当前播放的 .part 删掉导致代理读不到字节
-      await CacheUsageService.instance.clearSongCache();
-      // 2. 清 app 临时目录（Android 系统设置里的"清除缓存"也指这个）。
+      // 1. 清图片缓存
+      await DefaultCacheManager().emptyCache();
+      // 2. 清 app 临时目录（Android 系统设置里的"清除缓存"也指这个）
       try {
         final dir = await getTemporaryDirectory();
         if (dir.existsSync()) {
           for (final entity in dir.listSync()) {
             try {
-              final name = entity.uri.pathSegments
-                  .where((segment) => segment.isNotEmpty)
-                  .last;
-              if (entity is Directory && name == 'song_cache') continue;
               if (entity is Directory) {
                 entity.deleteSync(recursive: true);
               } else {
@@ -8493,7 +8324,7 @@ class _SettingsPageState extends State<SettingsPage>
       // 4. 重置发现页日期标志
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove('discover_last_date');
-      await _refreshCacheUsage();
+      _settingsRepository.setCacheSize(0);
     } catch (e) {
       debugPrint('Clear cache error: $e');
     }
@@ -8536,7 +8367,7 @@ class _SettingsPageState extends State<SettingsPage>
           preview: _SettingsAmStylePreview(colorScheme: colorScheme),
         ),
       ],
-    ).wrap(debugLabel: 'amStyle');
+    );
   }
 
   Widget _buildStyleCard({
@@ -8548,7 +8379,7 @@ class _SettingsPageState extends State<SettingsPage>
     required Widget preview,
   }) {
     return Expanded(
-      child: InkWell(
+      child: GestureDetector(
         onTap: onTap,
         child: AnimatedContainer(
           duration: M3ExpressiveMotion.defaultDuration,
@@ -9293,7 +9124,8 @@ class _LyricTimeOffsetTileState extends State<_LyricTimeOffsetTile> {
                   label: _fmt(_offset),
                   onChanged: (v) => _apply(v.round()),
                 )
-              : M3ESlider(
+              : A11ySlider(
+                semanticLabel: '逐字歌词时间偏移',
                   value: _offset.clamp(_sliderMin, _sliderMax).toDouble(),
                   min: _sliderMin.toDouble(),
                   max: _sliderMax.toDouble(),
@@ -9459,14 +9291,25 @@ class _GlassSliderRowState extends State<_GlassSliderRow> {
             onChanged: _handleChanged,
             onChangeEnd: (_) => _dragging = false,
           )
-        : M3ESlider(
+        // a11y: M3ESlider 零语义，标准构建下这一行读屏读不出名字与值、也调不动。
+        // TV 分支 RemoteSlider 内部是原生 Slider（自带完整滑块语义），不包。
+        : SemanticSlider(
+            label: widget.label,
+            valueText: text,
             value: _value,
             min: widget.min,
             max: widget.max,
-            label: text,
-            onChangeStart: (_) => _dragging = true,
             onChanged: _handleChanged,
             onChangeEnd: (_) => _dragging = false,
+            child: M3ESlider(
+              value: _value,
+              min: widget.min,
+              max: widget.max,
+              label: text,
+              onChangeStart: (_) => _dragging = true,
+              onChanged: _handleChanged,
+              onChangeEnd: (_) => _dragging = false,
+            ),
           );
     return Row(
       children: [
@@ -9613,7 +9456,18 @@ class _DisplayScaleTileState extends State<_DisplayScaleTile> {
                             if (!_pointerDown) _commit();
                           },
                         )
-                      : M3ESlider(
+                      // a11y: M3ESlider 零语义，标准构建下这条「显示大小」轨读屏
+                      // 摸不到也调不动（TalkBack 实测：整页节点合并、零 SeekBar）。
+                      // TV 分支的 RemoteSlider 走原生 Slider，已自带，不包。
+                      : SemanticSlider(
+                          label: '显示大小',
+                          valueText: '${value.toStringAsFixed(2)}x',
+                          value: value,
+                          min: kMinDisplayScale,
+                          max: kMaxDisplayScale,
+                          onChanged: (v) => setState(() => _pending = v),
+                          onChangeEnd: (_) => _commit(),
+                          child: M3ESlider(
                           // 显式给 hapticConfig：M3ESlider 在 divisions == null 时默认取
                           // M3EHapticConfig.continuous()（minimumDragInterval 10ms +
                           // 2% 阈值），拖动中会以最高约 100 次/秒走 MethodChannel 触发
@@ -9635,6 +9489,7 @@ class _DisplayScaleTileState extends State<_DisplayScaleTile> {
                           onChangeEnd: (_) {
                             if (!_pointerDown) _commit();
                           },
+                          ),
                         ),
                 ),
               ),
@@ -9828,7 +9683,8 @@ class _FlymeLyricAdvanceTileState extends State<_FlymeLyricAdvanceTile> {
                   label: '${_advance}ms',
                   onChanged: (v) => _apply(v.round()),
                 )
-              : M3ESlider(
+              : A11ySlider(
+                semanticLabel: '状态栏歌词提前量',
                   value: _advance.clamp(0, _sliderMax).toDouble(),
                   min: 0,
                   max: _sliderMax.toDouble(),

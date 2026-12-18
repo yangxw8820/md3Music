@@ -25,6 +25,7 @@ Glyph glassGlyphForTab(String tabId) => switch (tabId) {
       'audiobook' => _audiobook,
       'scene' => _scene,
       'channel' => _channel,
+      'radio' => _radioTower,
       'sheet' => _sheet,
       'brush' => _brush,
       'listen_together' => _listenTogether,
@@ -192,6 +193,36 @@ const _fm = Glyph([
   GlyphArc(12, 12, 5.4, math.pi * 3 / 4, math.pi / 2, role: _line),
   GlyphArc(12, 12, 9, -math.pi / 4, math.pi / 2, role: _line),
   GlyphArc(12, 12, 9, math.pi * 3 / 4, math.pi / 2, role: _line),
+]);
+
+/// 电台：发射塔与左右信号弧，区别于私人 FM 的同心圆电波。
+const _radioTower = Glyph([
+  GlyphPolyline([
+    GlyphVertex(12, 8.4),
+    GlyphVertex(12, 21),
+  ], role: _line),
+  GlyphPolyline([
+    GlyphVertex(12, 10.5),
+    GlyphVertex(7.2, 21),
+  ], role: _line),
+  GlyphPolyline([
+    GlyphVertex(12, 10.5),
+    GlyphVertex(16.8, 21),
+  ], role: _line),
+  GlyphPolyline([
+    GlyphVertex(9.4, 16),
+    GlyphVertex(14.6, 16),
+  ], role: _line),
+  GlyphPolyline([
+    GlyphVertex(7.4, 4),
+    GlyphVertex(5.2, 6.2),
+    GlyphVertex(7.4, 8.4),
+  ], role: _line),
+  GlyphPolyline([
+    GlyphVertex(16.6, 4),
+    GlyphVertex(18.8, 6.2),
+    GlyphVertex(16.6, 8.4),
+  ], role: _line),
 ]);
 
 /// 封面流：三张叠放卡片。

@@ -84,6 +84,7 @@ class LyricScrollController {
   bool _cachedIsSeeking = false;
   int _cachedIntervalMs = -1;
   bool _cachedIsInterludeActive = false;
+  bool _cachedIsEndOfSong = false;
 
   /// 视口高度
   double get viewportHeight => _viewportHeight;
@@ -94,9 +95,15 @@ class LyricScrollController {
   /// 用户是否正在手动拖动歌词
   bool get isUserScrolling => _isUserScrolling;
 
-  /// 是否在等待自动回弹（用户松手后、倒计时结束前）
+  /// 是否在等待自动回弹（用户松手后、倒计时结束前）。
+  ///
+  /// 选择模式（suppressFollow）下倒计时被 tick 冻结，若不在此排除，
+  /// 该值恒 true → isConverged 恒 false → 视图 Ticker 满帧空转。
   bool get isWaitingForAutoReturn =>
-      !_isUserScrolling && !_autoReturned && _autoReturnRemainingMs > 0;
+      !_isUserScrolling &&
+      !_autoReturned &&
+      !suppressFollow &&
+      _autoReturnRemainingMs > 0;
 
   /// v3 优化：scroll controller 是否已收敛
   /// （无用户滚动、无等待回弹、posY 弹簧已稳定）。
@@ -159,12 +166,13 @@ class LyricScrollController {
     int intervalMs = 0,
     double lineTop = -1,
     bool isInterludeActive = false,
+    bool isEndOfSong = false,
     bool snap = false,
   }) {
     _currentLineIndex = index;
     _currentLineHeight = lineHeight;
     _currentLineTop = lineTop >= 0 ? lineTop : index * lineHeight;
-    _applySpringParams(isSeeking, intervalMs, isInterludeActive);
+    _applySpringParams(isSeeking, intervalMs, isInterludeActive, isEndOfSong);
     // 用户滚动期间不强制 setTarget，等 5s 倒计时结束后自动回弹到最新行
     if (!_isUserScrolling && _autoReturned && !suppressFollow) {
       final double targetY = targetYForLine(index, lineHeight, lineTop: lineTop);
@@ -190,26 +198,37 @@ class LyricScrollController {
 
   /// 应用弹簧参数
   ///
-  /// 优先级：seeking > 间奏 > 普通。
+  /// - 曲终模式（P2-4）：固定 stiffness=140, damping=22（LyricKt `medium`）
   /// - seeking 模式：固定 stiffness=90, damping=15
   /// - 间奏模式：固定 stiffness=40, damping=10（更柔和，跟随占位收起）
   /// - 普通模式：stiffness = LyricLayout.posYNormalStiffness(intervalMs)，
   ///   damping = LyricLayout.posYNormalDamping(stiffness)
+  ///
+  /// 优先级：曲终 > seeking > 间奏 > 普通。曲终最高，因为它是明确的终态，
+  /// 不该被暂停态的 seeking 参数覆盖。
   void _applySpringParams(bool isSeeking, int intervalMs,
-      [bool isInterludeActive = false]) {
+      [bool isInterludeActive = false, bool isEndOfSong = false]) {
     // P1-D: 输入未变时直接早退（_onTick 每帧调用，intervalMs 只在行切换时变）。
     // 跳过 math.pow（posYNormalStiffness）与 setParams；参数未变时 setParams
     // 本就无效果（运动中才重新初始化求解器），早退不改变弹簧行为。
     if (isSeeking == _cachedIsSeeking &&
         intervalMs == _cachedIntervalMs &&
-        isInterludeActive == _cachedIsInterludeActive) {
+        isInterludeActive == _cachedIsInterludeActive &&
+        isEndOfSong == _cachedIsEndOfSong) {
       return;
     }
     _cachedIsSeeking = isSeeking;
     _cachedIntervalMs = intervalMs;
     _cachedIsInterludeActive = isInterludeActive;
+    _cachedIsEndOfSong = isEndOfSong;
 
-    if (isSeeking) {
+    if (isEndOfSong) {
+      // 曲终优先级最高：无论播放/暂停，末行都用同一套稳定参数收敛停住。
+      // 若让 seeking 抢先，暂停态（isSeeking=true）会把曲终参数覆盖成 90/15，
+      // 末行在收尾处会继续微动。
+      _currentStiffness = LyricLayout.posYEndOfSongStiffness;
+      _currentDamping = LyricLayout.posYEndOfSongDamping;
+    } else if (isSeeking) {
       _currentStiffness = LyricLayout.posYSeekingStiffness;
       _currentDamping = LyricLayout.posYSeekingDamping;
     } else if (isInterludeActive) {

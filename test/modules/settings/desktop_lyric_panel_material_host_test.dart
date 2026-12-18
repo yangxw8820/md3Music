@@ -10,6 +10,7 @@
 // 的 Scaffold 糊过去（那样永远测不出这个坑）。面板自身那层
 // `Material(type: MaterialType.transparency)` 是修复本体，删掉它本用例应当变红。
 import 'package:flutter/material.dart' as fm;
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 // ignore: depend_on_referenced_packages
 import 'package:fake_async/fake_async.dart';
@@ -101,6 +102,39 @@ void main() {
     // SwitchListTile 是 flutter/material 的 ink 组件，最容易踩本坑。
     expect(find.byType(fm.SwitchListTile), findsWidgets);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('允许左右移动开关会更新服务并下发原生配置',
+      (WidgetTester tester) async {
+    const channel = MethodChannel('com.md3music.md3music/floating_lyric');
+    final configCalls = <MethodCall>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
+      call,
+    ) async {
+      if (call.method == 'setDesktopLyricConfig') configCalls.add(call);
+      return null;
+    });
+    final service = DesktopLyricService.instance;
+    final before = service.allowHorizontalMove;
+    addTearDown(() async {
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        channel,
+        null,
+      );
+      await service.setAllowHorizontalMove(before);
+    });
+
+    await pumpUnderMaterialUiHost(tester);
+    configCalls.clear();
+    await tester.tap(find.text('允许左右移动'));
+    await tester.pumpAndSettle();
+
+    expect(service.allowHorizontalMove, !before);
+    expect(configCalls, isNotEmpty);
+    expect(
+      configCalls.last.arguments['allowHorizontalMove'],
+      !before,
+    );
   });
 
   testWidgets('面板改动会回写 DesktopLyricService（宿主转发链路通）',

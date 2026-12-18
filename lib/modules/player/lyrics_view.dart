@@ -15,6 +15,7 @@ import '../../core/remote/tv_hint_bar.dart';
 import '../../core/remote/tv_lyrics_focus.dart';
 import '../../core/services/windows_default_font.dart';
 import '../../core/utils/lyric_wrap_plan.dart';
+import '../../core/utils/lyric_pronunciation.dart';
 
 class LyricsView extends StatefulWidget {
   final String lyrics;
@@ -465,7 +466,10 @@ class LyricsViewState extends State<LyricsView> {
       // 保留本文件解析出的副行：metadata 对应字段为 null 时不要覆盖。
       // （_parsedLyrics 每次重建，原本即为 null，该判断不改变既有行为）
       if (source.translation != null) line.translation = source.translation;
-      if (source.roma != null) line.roma = source.roma;
+      // 音译取「整行读音」而非直接读 roma：逐字音译歌的 roma 已被解析层
+      // 置空（去重），直接读会让 MD3 罗马音模式整行空白。
+      final reading = LyricPronunciation.lineReading(source);
+      if (reading.isNotEmpty) line.roma = reading;
     }
   }
 

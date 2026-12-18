@@ -6,12 +6,13 @@ import 'package:flutter/widgets.dart';
 
 import '../layout/lyric_layout.dart';
 
-/// 间奏点动画组件（严格照搬 AMLL 原版实现）。
+/// 间奏点动画组件（AMLL 原版时间线的**本地二次调优版**，非严格照搬）。
 ///
 /// 参考：https://github.com/amll-dev/applemusic-like-lyrics
 /// packages/core/src/lyric-player/dom/interlude-dots.ts
 ///
-/// AMLL 动画规则：
+/// 下方 AMLL 原版时间线仅作对照；本实现已逐项偏离，原因见各条「本实现」标注
+/// （当前时间线以 [paintAtLineY] 的注释与实现为准，那是用户确认并长期使用的手感）：
 /// - **整体呼吸缩放**（持续整个间奏）：
 ///   `scale = 1 + sin(1.5π - currentDuration/breatheDuration * 2) / 20`
 ///   breatheDuration = interludeDuration / ceil(interludeDuration / 1500)
@@ -20,12 +21,16 @@ import '../layout/lyric_layout.dart';
 /// - **入场缩放**（前 2000ms）：
 ///   `scale *= easeOutExpo(currentDuration / 2000)`
 ///   easeOutExpo: `x == 1 ? 1 : 1 - 2^(-10*x)`
+///   本实现：前 400ms `_easeOutBack(currentDuration / 400)`（更快入场 + 回弹，
+///   让短间奏也能看完整的入场形变）。
 ///
 /// - **globalOpacity**：
 ///   - 前 500ms：0（全黑不可见）
 ///   - 500-1000ms：线性 0 → 1
 ///   - 1000ms ~ end-375ms：1
 ///   - end-375ms ~ end：线性 1 → 0
+///   本实现：无全黑段（`_opacityHideMs = 0`），前 200ms 渐显、最后 400ms 渐隐
+///   （避免短间奏里圆点还没亮就消失）。
 ///
 /// - **3 个点逐个亮起**（dotsDuration = interludeDuration - 750）：
 ///   - dot0: 0.25 → 1.0，从 0 开始线性
@@ -36,10 +41,22 @@ import '../layout/lyric_layout.dart';
 /// - **消失缩放**（最后 750ms）：
 ///   `scale *= 1 - easeInOutBack((750 - remaining) / 750 / 2)`
 ///   easeInOutBack 带 overshoot 回弹效果
+///   本实现：`scale *= 1 - _easeInBack((750 - remaining) / 750)`，中间先放大
+///   约 10% 再缩小到 0（本仓用户确认的收尾观感）。
 ///
-/// - **最终缩放系数**：`scale *= 0.7`（点比基准尺寸小一些）
+/// - **最终缩放系数**：AMLL 有 `scale *= 0.7`；本实现**不存在**该系数，
+///   圆点保持传入的基准半径（见 [paintAtLineY] 的 `dotRadius`）。
+///
+/// 呼吸周期 1500ms 沿用 AMLL 的原值（实现中按间奏时长切分为整数个周期）。
 class InterludeDots {
   InterludeDots();
+
+  /// P3-4：系统「减弱动态效果」。
+  ///
+  /// 为 true 时跳过呼吸缩放、入场/消失缩放与三点逐个亮起，直接以满亮、
+  /// 满缩放、满不透明度绘制（对应 LyricKt `InterludeDotsMotion` 的
+  /// `reduceMotion` 快捷路径：`opacity=1, scale=1, dotOpacities.fill(1)`）。
+  bool reduceMotion = false;
 
   // ============== 时长参数（ms）==============
   /// AMLL 标准呼吸周期（ms）
@@ -61,6 +78,10 @@ class InterludeDots {
   static const int _opacityFadeOutMs = 400;
 
   /// 3 个点的相位错开角度（弧度）：0, 2π/3, 4π/3。
+  ///
+  /// 历史遗留字段，当前**无消费者**：实际的三点错峰用
+  /// `offset = i * dotsDuration / 3`（见 [paintAtLineY]）。保留仅为
+  /// 兼容可能的外部引用，不要据此推断当前亮起时序。
   static final List<double> dotPhases = [
     0.0,
     2 * math.pi / 3,
@@ -335,6 +356,26 @@ class InterludeDots {
 
     // 超过间奏时段，不绘制
     if (currentDuration > interludeDuration) return;
+
+    // ===== P3-4：reduceMotion 快捷路径 =====
+    // 跳过呼吸 / 入场 / 消失缩放与三点逐个亮起，直接满亮满尺寸绘制。
+    // 保留"超出间奏不绘制"的时机判定（否则圆点会在间奏结束后残留）。
+    if (reduceMotion) {
+      final double centerX = startX + spacing + dotRadius;
+      for (int i = 0; i < 3; i++) {
+        final double dx = (i - 1) * spacing;
+        final paint = Paint()
+          ..style = PaintingStyle.fill
+          ..color = Color.fromRGBO(
+            (colorValue >> 16) & 0xFF,
+            (colorValue >> 8) & 0xFF,
+            colorValue & 0xFF,
+            1.0,
+          );
+        canvas.drawCircle(Offset(centerX + dx, centerY), dotRadius, paint);
+      }
+      return;
+    }
 
     // ===== 1. 整体呼吸缩放（微幅 sin 波动）=====
     final int breatheDuration = (interludeDuration ~/

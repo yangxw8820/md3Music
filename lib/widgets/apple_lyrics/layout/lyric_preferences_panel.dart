@@ -1,4 +1,5 @@
 import 'dart:io';
+import '../../../core/a11y/a11y_slider.dart';
 
 import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
 import 'package:m3e_core/m3e_core.dart';
@@ -63,11 +64,29 @@ class LyricPreferencesPanel extends StatelessWidget {
                       value: prefs.fontSize,
                       onChanged: prefs.setFontSize,
                     )
-                  : M3ESlider(
+                  : A11ySlider(
+                    semanticLabel: '歌词字号',
                       min: LyricPreferences.minFontSizeForCurrentPlatform,
                       max: LyricPreferences.maxFontSizeForCurrentPlatform,
                       value: prefs.fontSize,
                       onChanged: prefs.setFontSize,
+                    ),
+              const SizedBox(height: 8),
+              // 整体字号偏移（P2-8）：只缩放副行 / 间奏点等派生字号，主行不变
+              Text('整体字号偏移：${_textSizeOffsetLabel(prefs.textSizeOffset)}'),
+              // tv: 同上（P-C 滑杆替换）
+              kTvBuild
+                  ? RemoteSlider(
+                      min: LyricPreferences.minTextSizeOffset,
+                      max: LyricPreferences.maxTextSizeOffset,
+                      value: prefs.textSizeOffset,
+                      onChanged: prefs.setTextSizeOffset,
+                    )
+                  : M3ESlider(
+                      min: LyricPreferences.minTextSizeOffset,
+                      max: LyricPreferences.maxTextSizeOffset,
+                      value: prefs.textSizeOffset,
+                      onChanged: prefs.setTextSizeOffset,
                     ),
               const SizedBox(height: 8),
               // 字重滑块
@@ -83,7 +102,8 @@ class LyricPreferencesPanel extends StatelessWidget {
                       value: prefs.fontWeightValue.toDouble(),
                       onChanged: (v) => prefs.setFontWeight(v.round()),
                     )
-                  : M3ESlider(
+                  : A11ySlider(
+                    semanticLabel: '歌词字重',
                       min: LyricPreferences.minFontWeightForCurrentPlatform.toDouble(),
                       max: LyricPreferences.maxFontWeightForCurrentPlatform.toDouble(),
                       divisions: ((LyricPreferences.maxFontWeightForCurrentPlatform -
@@ -107,7 +127,8 @@ class LyricPreferencesPanel extends StatelessWidget {
                       value: prefs.lineSpacing,
                       onChanged: prefs.setLineSpacing,
                     )
-                  : M3ESlider(
+                  : A11ySlider(
+                    semanticLabel: '歌词行间距',
                       min: LyricPreferences.minLineSpacingForCurrentPlatform,
                       max: LyricPreferences.maxLineSpacingForCurrentPlatform,
                       divisions: ((LyricPreferences.maxLineSpacingForCurrentPlatform -
@@ -142,6 +163,15 @@ class LyricPreferencesPanel extends StatelessWidget {
         );
       },
     );
+  }
+
+  /// 整体字号偏移 → 中文标签（含正负号与缩放比）。
+  String _textSizeOffsetLabel(double offset) {
+    final int rounded = offset.round();
+    if (rounded == 0) return '0（关闭）';
+    final double scale = LyricPreferences.instance.textSizeScale;
+    final String sign = rounded > 0 ? '+' : '';
+    return '$sign$rounded px（×${scale.toStringAsFixed(2)}）';
   }
 
   /// 字重数值 → 中文标签。

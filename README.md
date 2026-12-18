@@ -445,6 +445,7 @@ A: 该开关仅在魅族 Flyme 机型上出现（由设备能力探测决定）�
 - [WhiteMoon319](https://github.com/WhiteMoon319) — SuperLyricApi 4.0 整首文档发布适配（PR #259）
 - [m3e\_core](https://github.com/Mudit200408/m3e_core) — MD3E UI核心库
 - [m3\_expressive](https://github.com/fabric-apps/m3_expressive) — MD3E 补充组件（M3UndoPill 撤销条、容器变换转场）
+- [prism\_ui](https://github.com/chen08209/prism_ui) — iOS 风格液态玻璃 UI 组件库（液态玻璃效果、导航 Dock、锚定弹层菜单等组件）
 - [MaterialKolor](https://github.com/jordond/MaterialKolor) — 莫奈取色 / Material Design 3 动态配色
 - [tiny\_http](https://github.com/tiny-http/tiny-http) — Rust HTTP 服务器
 - [ureq](https://github.com/algesten/ureq) — Rust HTTP 客户端

@@ -7,6 +7,48 @@ library;
 
 import 'package:flutter/foundation.dart';
 
+/// 单个注音（Ruby）片段。
+///
+/// 日语歌词的振假名：悬在该字上方的小字注音。一个 [LyricWord] 可以有多个
+/// 片段（如 `別々` 对应 `べつ` + `べつ`），片段顺序即书写顺序。
+///
+/// [startTime] / [endTime] 为**可空**的独立时间（相对歌曲起点，毫秒）：
+/// TTML 的 `s:ruby="text"` 可以带自己的 `begin/end`，没有时为空——空不代表
+/// 时间 0，而是「跟随所属字」。渲染层当前只消费文本，时间留作后续逐注音扫光。
+class LyricRuby {
+  /// 注音文本（假名 / 罗马字等）。
+  final String text;
+
+  /// 独立起始时间（毫秒）；null 表示跟随所属字。
+  final int? startTime;
+
+  /// 独立结束时间（毫秒）；null 表示跟随所属字。
+  final int? endTime;
+
+  /// 常量构造函数。
+  const LyricRuby(this.text, {this.startTime, this.endTime});
+
+  /// 是否带独立时间（两端都已知且区间非负）。
+  bool get hasTiming =>
+      startTime != null && endTime != null && endTime! >= startTime!;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is LyricRuby &&
+          runtimeType == other.runtimeType &&
+          text == other.text &&
+          startTime == other.startTime &&
+          endTime == other.endTime;
+
+  @override
+  int get hashCode => Object.hash(text, startTime, endTime);
+
+  @override
+  String toString() =>
+      'LyricRuby(\'$text\', startTime: $startTime, endTime: $endTime)';
+}
+
 /// 单个歌词字（逐字时间戳）。
 ///
 /// 用于 KRC 逐字渲染：每个字携带独立的起止时间，渲染器据此计算
@@ -21,12 +63,33 @@ class LyricWord {
   /// 歌词字面文本。
   final String text;
 
+  /// 该字的注音片段（日语 Ruby）；空列表表示无注音。默认空常量列表。
+  ///
+  /// 注音**不计入** [text]：正文与注音是两条独立的文本层，正文排版口径
+  /// 不因注音存在而改变（注音只在其上方增加一条窄带）。
+  final List<LyricRuby> ruby;
+
+  /// 该字的**逐字音译**（罗马字 / 粤拼等）；空串表示该字无音译。
+  ///
+  /// 与 [LyricLine.roma]（整行音译）的区别：本字段是「这一个字」的读音，
+  /// 可与该字的演唱时间一起驱动第二条扫光（P2-2）。逐字音译配对成功时，
+  /// 调用方应把整行的 [LyricLine.roma] 置空，避免同一信息显示两遍。
+  final String pronunciation;
+
   /// 常量构造函数。
   const LyricWord({
     required this.startTime,
     required this.duration,
     required this.text,
+    this.ruby = const [],
+    this.pronunciation = '',
   });
+
+  /// 该字是否带注音。
+  bool get hasRuby => ruby.isNotEmpty;
+
+  /// 该字是否带逐字音译。
+  bool get hasPronunciation => pronunciation.isNotEmpty;
 
   @override
   bool operator ==(Object other) =>
@@ -35,14 +98,23 @@ class LyricWord {
           runtimeType == other.runtimeType &&
           startTime == other.startTime &&
           duration == other.duration &&
-          text == other.text;
+          text == other.text &&
+          pronunciation == other.pronunciation &&
+          listEquals(ruby, other.ruby);
 
   @override
-  int get hashCode => Object.hash(startTime, duration, text);
+  int get hashCode => Object.hash(
+        startTime,
+        duration,
+        text,
+        pronunciation,
+        Object.hashAll(ruby),
+      );
 
   @override
   String toString() =>
-      'LyricWord(startTime: $startTime, duration: $duration, text: \'$text\')';
+      'LyricWord(startTime: $startTime, duration: $duration, text: \'$text\', '
+      'ruby: ${ruby.length}, pronunciation: \'$pronunciation\')';
 }
 
 /// 单行歌词。
@@ -88,6 +160,22 @@ class LyricLine {
 
   /// 该行是否有逐字时间戳。渲染器据此切换逐字 / 整行模式。
   bool get hasWordTiming => words.isNotEmpty;
+
+  /// 该行是否有任一字的注音（P2-1）。无注音时所有注音相关逻辑零开销。
+  bool get hasRuby {
+    for (final LyricWord w in words) {
+      if (w.hasRuby) return true;
+    }
+    return false;
+  }
+
+  /// 该行是否有任一字的逐字音译（P2-2）。无逐字音译时零开销。
+  bool get hasWordPronunciation {
+    for (final LyricWord w in words) {
+      if (w.hasPronunciation) return true;
+    }
+    return false;
+  }
 
   /// 行结束时间 = [startTime] + [duration]。
   int get endTime => startTime + duration;

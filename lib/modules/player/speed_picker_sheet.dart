@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
+import '../../core/a11y/a11y_slider.dart';
 import 'package:m3e_core/m3e_core.dart';
 
 import '../../core/build_flags.dart';
@@ -97,7 +98,8 @@ void showSpeedPickerDialog({
                               onSelected(kPlaybackSpeeds[index]);
                             },
                           )
-                        : M3ESlider(
+                        : A11ySlider(
+                          semanticLabel: '播放速度',
                             value: index.toDouble(),
                             min: 0,
                             max: (kPlaybackSpeeds.length - 1).toDouble(),

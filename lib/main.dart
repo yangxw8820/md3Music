@@ -16,9 +16,9 @@ import 'core/layout/responsive_layout.dart';
 import 'core/utils/app_haptics.dart';
 import 'core/services/accompany/accompany_source.dart';
 import 'core/services/car_with_service.dart';
-import 'core/services/cache_usage_service.dart';
 import 'core/services/desktop_lyric_service.dart';
 import 'core/services/diagnostic_logger.dart';
+import 'core/services/wallpaper_video.dart';
 import 'core/services/windows_default_font.dart';
 import 'core/services/windows_app_lifecycle.dart' as windows_lifecycle;
 import 'core/services/windows_window_controls.dart';
@@ -31,7 +31,6 @@ import 'core/services/listen_report_service.dart';
 import 'core/services/media_notification_service.dart';
 import 'core/services/music_haptics_service.dart';
 import 'core/services/play_history_sync_service.dart';
-import 'core/services/song_stream_cache.dart';
 import 'core/services/usb_audio_service.dart';
 import 'core/services/wakelock_service.dart';
 import 'data/repositories/settings_repository.dart';
@@ -113,6 +112,9 @@ Future<(bool, bool, bool, ThemeMode?)> runBootstrap() async {
     _windowsTrayChannel.setMethodCallHandler((call) async {
       // snap layouts 的悬停/按压状态回传（标题栏三键高亮驱动）。
       if (WindowsWindowControls.handleNativeCall(call)) return;
+      // 窗口可见性（最小化 / 收进托盘）：视频壁纸据此释放 / 重建控制器，
+      // 避免挂机时空转软解（见 WallpaperVideo 的实测说明）。
+      if (WallpaperVideo.handleNativeCall(call)) return;
       if (call.method != 'requestQuit' || _windowsExitInProgress) return;
       _windowsExitInProgress = true;
       try {
@@ -123,6 +125,16 @@ Future<(bool, bool, bool, ThemeMode?)> runBootstrap() async {
         await finishWindowsAppExit();
       }
     });
+    // 「窗口关闭行为」冷启动同步到原生（默认缩到托盘，与原生成员初值一致）：
+    // 用户在设置页切换后由设置页即时下发，这里只保证重启后持久化值生效。
+    unawaited(() async {
+      try {
+        final toTray = await SettingsRepository().getWindowsCloseToTrayEnabled();
+        await WindowsWindowControls.setCloseToTray(toTray);
+      } catch (_) {
+        // 原生通道不可用（测试环境等）时静默降级，保持默认行为。
+      }
+    }());
   }
   final startupClock = Stopwatch()..start();
   void markStartup(String phase) {
@@ -196,6 +208,10 @@ Future<(bool, bool, bool, ThemeMode?)> runBootstrap() async {
     _restoreSongDanmakuPref(),
     // 回填「播放页封面滑动切歌」镜像：两个播放页直读镜像，同上。
     _restoreCoverSwipePref(),
+    // 恢复「播放页封面降低为 400」设置，首帧前就位以免先请求 1440。
+    SettingsRepository()
+        .getReduceArtworkQualityTo400Enabled()
+        .catchError((_) => false),
   ]);
   markStartup('local_preferences_ready');
 
@@ -253,28 +269,6 @@ Future<(bool, bool, bool, ThemeMode?)> runBootstrap() async {
             );
           }),
     );
-  }
-
-  // 缓存体系预热：启动歌曲「边听边存」回环代理，并按用户设置的图片/歌曲
-  // 上限清理一次历史缓存。放在后台执行，不阻塞首帧；失败时各调用点自行降级
-  // （代理未就绪 → 播放使用原始 CDN 直链）。
-  if (!kIsWeb) {
-    unawaited(() async {
-      try {
-        final settings = SettingsRepository();
-        // 先决定开关再启动代理：上限 0 时立刻置为关闭，避免启动瞬间
-        // 还有播放请求走进代理、写出几 KB 的临时文件。
-        final songCapMb = await settings.getSongCacheCapMb();
-        SongStreamCacheService.instance.setEnabled(songCapMb > 0);
-        await SongStreamCacheService.instance.prepare();
-        await CacheUsageService.instance.applyLimits(
-          imageCapMb: await settings.getImageCacheCapMb(),
-          songCapMb: songCapMb,
-        );
-      } catch (error) {
-        DiagnosticLogger.instance.e('[Startup] phase=cache_ready_failed $error');
-      }
-    }());
   }
 
   // 注册 Android 长按应用图标 Shortcut 回调。
@@ -341,11 +335,18 @@ Future<(bool, bool, bool, ThemeMode?)> runBootstrap() async {
             true;
     // 主界面滚动时底栏跟手收起：默认关。首帧前播种，避免开关打开的用户
     // 冷启动后先按「关」渲染、再异步载入后跳一下。
-    kNavBarScrollCollapseEnabled.value =
-        prefs.getBool(
-              SettingsRepository.navBarScrollCollapsePreferenceKey,
-            ) ??
-            false;
+    final bool navBarScrollCollapse =
+        prefs.getBool(SettingsRepository.navBarScrollCollapsePreferenceKey) ??
+        false;
+    kNavBarScrollCollapseEnabled.value = navBarScrollCollapse;
+    // 滚动时播放条下沉为胶囊：默认开。与上一项**互斥** —— 两项都为真只可能来自
+    // 旧版本遗留的「滚动时收起导航栏」，尊重用户显式选择：保留旧开关、本项置假。
+    kMiniPlayerScrollSinkEnabled.value = navBarScrollCollapse
+        ? false
+        : (prefs.getBool(
+                SettingsRepository.miniPlayerScrollSinkPreferenceKey,
+              ) ??
+              true);
     // 桌面外壳开关：不播种则首帧是手机导航壳、app.dart 异步载入后整树跳成
     // 侧栏（M5）。默认 false，与 SettingsRepository.getDesktopModeEnabled 及
     // kDesktopModeEnabled 初值三处一致。

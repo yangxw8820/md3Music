@@ -64,7 +64,7 @@ class _MainShellHostState extends State<_MainShellHost> {
           TabItem(id: 'library', label: '本地音乐', pinnedTitle: true),
         ],
         selectedIndex: _index,
-        pageBuilder: (id) =>
+        pageBuilder: (id, _) =>
             id == 'library' ? const LibraryPage() : const _Discover(),
       ),
     );

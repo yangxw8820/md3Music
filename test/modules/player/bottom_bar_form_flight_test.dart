@@ -841,7 +841,7 @@ class _FlightHostState extends State<_FlightHost> with TickerProviderStateMixin 
           key: _shellKey,
           visibleTabs: _tabs,
           selectedIndex: _selectedIndex,
-          pageBuilder: (_) => const _LevelOnePage(),
+          pageBuilder: (_, _) => const _LevelOnePage(),
           persistentBarBuilder: (tabId) =>
               PrimaryPagePersistentBar(tabId: tabId),
           // 与生产同一条推迟上报：底栏收起/侧栏收起跟随它，形态交棒与它解耦。

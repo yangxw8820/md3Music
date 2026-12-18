@@ -182,8 +182,9 @@ BorderRadius? resolvePanelScreenRadii(BorderRadius? reported) {
 /// - `left = originRect.left * (1-p)`、`right = originRect.right + (屏宽 - right) * p`
 ///   —— 胶囊（左右各 16dp 内缩 / Pad 下靠右限宽 400）在展开过程中**横向铺开**到
 ///   全屏，而不是一上来就按全屏宽铺一块比真身宽的窗口；
-/// - 圆角从 [originRadius]（胶囊/圆盘 32、常驻条 0）插值到 [screenRadii]
-///   （设备上报的屏幕 r 角；未上报 = 方角，与引入圆角之前逐像素一致）。
+/// - 圆角从 [originRadius]（胶囊/圆盘 32、常驻条 0）插值到设备上报的屏幕 r 角
+///   （未上报 = 方角，与引入圆角之前逐像素一致）；**常驻条仅上方两角适配**
+///   （下方两角保持方角，见函数体内 `end` 的分岔说明）。
 ///
 /// [originRect] 四边都钳进屏内：转屏 / 分屏 / 小窗 resize 发生在手势途中时，
 /// 锚点是手势开始那一刻的**旧视口快照**，不钳会让窗口（和它吃掉的命中区）
@@ -230,7 +231,21 @@ PlayerPanelContour playerPanelContour({
       originRadius.isFinite && originRadius > 0 ? originRadius : 0.0,
     ),
   );
-  final BorderRadius end = screenRadii ?? BorderRadius.zero;
+  // 终态圆角按源形态分岔：
+  // - 悬浮 miniplayer（胶囊/圆盘，originRadius > 0）：四角都适配设备 r 角；
+  // - 普通 miniplayer（常驻条，originRadius = 0）：**仅上方两角**适配设备 r 角，
+  //   下方两角保持方角 —— 常驻条贴屏幕底，设备物理下圆角自行裁切，
+  //   面板再裁一层会在底缘弧形缺口处露出背后的主页面。
+  final BorderRadius rawEnd = screenRadii ?? BorderRadius.zero;
+  final BorderRadius end =
+      originRadius.isFinite && originRadius > 0
+          ? rawEnd
+          : BorderRadius.only(
+              topLeft: rawEnd.topLeft,
+              topRight: rawEnd.topRight,
+              bottomLeft: Radius.zero,
+              bottomRight: Radius.zero,
+            );
   // 两段映射（见 [kPlayerPanelRadiusRetractStart]）：前段长到屏幕 r 角，尾段
   // 收回 0。终态方角 = 面板**覆盖**到屏边，物理圆角由屏幕自己裁，不再露底、
   // 也不留永久 r 角裁剪。

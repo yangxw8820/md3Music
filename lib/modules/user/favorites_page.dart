@@ -1135,6 +1135,8 @@ class _FavoritesPageState extends State<FavoritesPage>
             if (_isManaging)
               AppIconButton(
                 icon: const Icon(Icons.delete),
+                // a11y: 批量管理的删除图标缺名字。
+                tooltip: '删除所选',
                 onPressed: _managingTab == 1
                     ? _deleteSelectedAlbums
                     : _deleteSelectedPlaylists,

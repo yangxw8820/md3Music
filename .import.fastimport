@@ -36443,3 +36443,1483 @@ issue #277 的混淆栈（q5.g / aq.a / dc.a）因此完全无法还原，本次
 验证：抽取该步骤脚本 `bash -n` 通过；在沙箱内以同名目录结构实跑，
 正确归档 2 份 mapping（liteRelease / tvRelease）。
 from :3357
+commit refs/heads/rust-local-force
+mark :3359
+author github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1796740399 +0000
+committer github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1796740399 +0000
+data 32
+chore: update GitHub star trend
+from :3358
+commit refs/heads/rust-local-force
+mark :3360
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796801001 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796801001 +0800
+data 1148
+feat(a11y): 新增读屏滑块语义包装器 SemanticSlider
+
+M3ESlider(m3e_core 1.1.6) 自身零 Semantics，标准构建下整条滑轨对
+TalkBack 不存在：读不出名字与值，也没有增减动作(#278「滑动条没法调整」
+的根因)。Flutter 原生 Slider 自带完整滑块语义，故只需给 M3ESlider 这类
+自绘/第三方滑块补一层。
+
+两条硬纪律(见文件头)：
+- slider 角色必须配 onIncrease/onDecrease，只标角色不给动作会让读屏念
+  「可调」却调不动，比不加更糟；
+- 不得包在已有原生语义的滑块外(TV 分支 RemoteSlider / 原生 Slider 自带
+  语义，重复包会撞成两个节点)。
+
+container: true 是必需项：不加时节点不是语义边界，兄弟文本会合并进来。
+真机实测(Android 15 + TalkBack)曾出现整页被并成一个 content-desc
+塞满数字的巨型节点、零 SeekBar；加上后每项自成一站。
+
+测试记录了一个反直觉事实：容器缺失在 widget test 里复现不出来(slider
+属性本身已是语义边界)，故补了语义边界用例并在文件头注明「此类回归只能
+靠真机走查」。
+from :3359
+commit refs/heads/rust-local-force
+mark :3361
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796801033 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796801033 +0800
+data 1272
+fix(a11y): 设置/播放页滑块接入读屏语义，修复调不动的问题
+
+结论先行：这不是「补代码完整性」，而是 #278 第二条反馈(「设置里有些滑动条
+没法调整」)的直接修复。
+
+覆盖 5 处复用器，实测覆盖 51+ 个滑块实例：
+- SettingsSliderRow：1 处 → 12 个设置项
+- _GlassSliderRow：1 处 → 19 个液态玻璃参数
+- lyric_animation._buildSliderTile：1 处 → 20 个歌词动画参数
+- _DisplayScaleTile(显示大小)：内联 M3ESlider，单补
+- player_volume_slider(播放与输出面板音量)：内联 M3ESlider，单补
+
+真机实测(Android 15 + TalkBack)前后对比：
+- 显示大小：修复前整页零 SeekBar、合并成一个巨型节点；修复后
+  SeekBar d='1.00x, 显示大小'
+- 面板音量：修复前是两个无角色孤立节点；修复后 SeekBar d='100%, 音量'，
+  拖动实测 100%→22%→78% 生效
+
+音量条(PlayerVolumeTrackBar)与伴唱音量胶囊原本只有 slider 角色和 value，
+补上 onIncrease/onDecrease：读屏念得出「50%」却划不动，等于不可用。
+
+全部增减走调用方既有的 onChanged/onChangeEnd，不新增第二套写入路径；
+步长取量程 1/20(与 TV 方向键 5% 同口径)，有 divisions 时不小于一档。
+from :3360
+commit refs/heads/rust-local-force
+mark :3362
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796801060 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796801072 +0800
+data 1661
+fix(a11y): 底部播放栏可被 TalkBack 摸到，歌曲行补按钮与选中态
+
+#278 主诉（「底部播放栏没有焦点，开读屏就摸不到，进不去播放页」）的修复。
+
+根因：mini_player 在普通构建里是裸 GestureDetector，全文件零 Semantics
+—— 只有 tap 动作，没有 button 角色也没有任何提示；右侧两颗播放键是无
+tooltip 的裸 IconButton。TV 构建反而好一些，因为 DpadFocusable 内部顺手
+包了 Semantics(button:, onTap:)，这正是原作者建议「试试 TV 版」的技术依据。
+
+改动：
+- 底部栏本体包 Semantics(container: true, button: true, hint: '打开播放页')。
+  container 必需：不加时节点会与父级内容合并，实测底部栏在无障碍树里整个
+  消失。刻意不写 label（交给子树 PlayerBarText 的歌名/歌手合并上来，另写会
+  双重播报）、不写 onTap（与内层 GestureDetector 动作冲突，会把一条拆成
+  两个读屏停点）。
+- 播放/暂停与下一首补 tooltip，这是 IconButton 拿语义名的零成本正路。
+- SongListItem 补 button 角色与多选 selected 态（InkWell 只加 tap 动作、
+  从不设 button 位；多选原只改底色，读屏完全感知不到是否已选中）。同样
+  container 必需，且只给 label/role/state、不给动作。
+
+真机实测（Android 15 + TalkBack）：
+- 修复前底部栏在无障碍树中不存在
+- 修复后 content-desc 为「无名的人 张韶涵, 打开播放页」「播放」「下一首」
+- 双击底部栏成功进入播放页
+- 播放列表每行自成节点，当前曲念作「无名的人 张韶涵 正在播放」
+from :3361
+commit refs/heads/rust-local-force
+mark :3363
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796801087 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796801087 +0800
+data 915
+fix(a11y): 给纯图标按钮补名字，读屏不再只念「按钮」
+
+真机实测发现一批顶栏/工具栏图标按钮在无障碍树里 content-desc 为空，
+TalkBack 只会念「按钮」，盲人分不清哪个是搜索、哪个是设置。
+
+已补（共 10 处，均为最高频入口）：
+- 我的页顶栏：设置、退出登录（实测修复前两个节点 content-desc 都是空）
+- 发现页顶栏：搜索、听歌识曲；新歌速递区块「查看全部」
+- 设置页：二级页返回、搜索框清除
+- 专辑详情 / 歌单详情：搜索
+- 收藏页批量管理：删除所选
+
+统一走 tooltip：IconButton 的 Tooltip 会进语义树，是给图标按钮命名的最低
+成本正路，不引入额外的 Semantics 包装、不改任何布局与交互。
+
+其中发现页两处抽到 _buildActionIcon 的 tooltip 参数上一次覆盖（原先该
+helper 只能画图不给名）。
+from :3362
+commit refs/heads/rust-local-force
+mark :3364
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796801103 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796801103 +0800
+data 1453
+fix(a11y): 签到日历每个日期自成一站，不再一口气念完整月
+
+真机实测发现整块日历（30 个日期数字 + 星期表头 + 打卡统计 + 会员状态）
+被合并成**一个**节点，content-desc 里塞满 "2026 年 12 月 … 1 2 3 … 31
+16% 本月已打卡 …"。盲人滑到这里，TalkBack 要连续念几十秒，而且无法逐日
+浏览，等于这个页面不可用。
+
+改动：每个日期格包 Semantics(container: true, excludeSemantics: true)，
+只给一句状态文案：
+- 已签到：``9 日，已签到``
+- 今天未签到：``9 日，今天，未签到``
+- 其余：``9 日``
+
+container 让它独立成站；excludeSemantics 挡掉子级纯数字文本，避免「9」
+和「9 日，已签到」两个节点重复播报。日期本身不可点（签到走上方的按钮），
+所以不编 button 角色，不给读屏虚假的可操作暗示。
+
+真机实测（Android 15 + TalkBack）修复后的节点序列：
+1 日，已签到 / 2 日，已签到 / 3 日 / 5 日，已签到 / 9 日，已签到 …
+
+顺带补「我的」页顶栏两个图标按钮的 tooltip（设置 / 退出登录），这两个在
+同一轮实测里复现为空名字。
+
+测试文件记录了一个反直觉事实：不加 container 时的文本合并行为在
+flutter_test 里复现不出来（每个 Text 本就独立成节点），故没有留下会误导
+人的反向对照断言，只钉住正确结构与状态文案。
+from :3363
+commit refs/heads/rust-local-force
+mark :3365
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796801159 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796801159 +0800
+data 1017
+docs(a11y): 补充 TalkBack 适配计划与实测取证
+
+记录本次无障碍适配的判断依据与实测结论，供后续接手者参考：
+
+- 两套系统互不相通：TalkBack 只消费 Semantics 树，对 FocusNode 不可见。
+  TV 版「能摸到」是 DpadFocusable 内部顺手包了 Semantics 的副产物，不是
+  有意的读屏适配；真正的空白是名字、状态、滑块动作与实时播报。
+- 通读了 dpad 3.3.0 与 m3e_core 1.1.6：前者语义节点不是边界
+  （container 默认 false），子树文本会自动合并；后者 M3ESlider 全文零
+  Semantics，是全仓最大缺口（标准构建 98/107 个滑块实例不可用）。
+- 分阶段方案与工作量：MVP（P0）1.5~2 人日可覆盖 #278 两个诉求，全量
+  10~14 人日。
+
+本次实际交付 P0+P1 中「感知大、实现简单」的部分：滑块语义、底部栏与
+歌曲行角色、图标按钮命名、签到日历拆分。P2 播报基建与 P3 TV 标签按
+需求暂缓（改动面过大）。
+from :3364
+commit refs/heads/rust-local-force
+mark :3366
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796803085 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796803085 +0800
+data 988
+feat(a11y): 新增 A11ySlider，M3ESlider 的读屏可用版本
+
+上一轮收口时全仓还有 36 处裸 M3ESlider 未接语义，分散在 12 个文件里。
+逐个手写 SemanticSlider 包裹会长出几十行同构代码，故补一个与 M3ESlider
+**签名完全一致**的适配版：迁移时换类名 + 补一个 semanticLabel 即可，
+不动任何视觉与交互。
+
+相对 M3ESlider 只多一个 semanticLabel。这是必须给的：读屏用户听到一串
+数值却不知道在调什么，等于没用。
+
+播报值优先取调用方已格式化好的 label（界面上右侧显示的那个字符串），
+保证「屏幕写 30、读屏念 30」；没有 label 时才按量程粗略格式化。
+
+与 SemanticSlider 的分工：后者给任意滑块子树补语义（原生 Slider、自绘
+轨道），本类是 M3ESlider 的专用快捷方式。两者都不该套在已有原生滑块
+语义的控件外（TV 的 RemoteSlider、原生 Slider），否则撞成两个节点。
+from :3365
+commit refs/heads/rust-local-force
+mark :3367
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796803101 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796803101 +0800
+data 1621
+fix(a11y): 补齐剩余 36 处滑块语义，全仓 M3ESlider 裸用归零
+
+#278 反馈者说的是「有一些滑动条没法调整」——上一轮只覆盖了复用器能触达的
+51 个实例，剩下的散落在各页面里，仍然调不动。本轮全部补齐。
+
+覆盖清单（36 处 / 12 文件）：
+- settings_page.dart 18 处：车机面板尺寸与 Dock 避让、悬浮播放器透明度、
+  界面背景模糊与透明度、文字阴影模糊、宽屏边距、封面阴影强度、
+  3D 封面强度、播放页背景模糊、节奏偏移 ×2、MV 弹幕速度、
+  弹幕速度与透明度、逐字歌词时间偏移、状态栏歌词提前量
+- 歌词偏好面板 6 处（MD3 与 Apple 两套皮肤各 3）：字号、字重、行间距
+- 播放器 5 处：音量 ×2（MD/AM 两套播放页）、评论字号 ×2、播放速度
+- 桌面歌词设置 3 处：状态栏歌词宽度与字号、桌面歌词字号
+- 均衡器 2 处：频段增益（含 TV 分支被 ExcludeFocus 包住的那条）
+- USB 独占音量、一起听房间人数上限 各 1 处
+
+做法统一为「换成 A11ySlider + 补 semanticLabel」，不改任何取值域、回调、
+触觉配置与布局。
+
+真机实测（Android 15 + TalkBack）：
+- 界面背景模糊 / 透明度：修复前整页零 SeekBar（合并成一个覆盖
+  [0,275][1080,1929] 的巨型节点），修复后两条独立可调：
+  '20, 界面背景模糊'、'20%, 界面背景透明度'
+- 播放与输出面板音量：'100%, 音量'
+
+全仓校验：M3ESlider 裸用已归零，剩余 6 处均为已包装子树里的 child 或
+包装器自身实现。
+from :3366
+commit refs/heads/rust-local-force
+mark :3368
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796803235 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796803235 +0800
+data 1774
+docs(a11y): 把无障碍适用性写进 AGENTS.md，作为交付标准
+
+起因：#278 修复暴露出的问题不是「漏了一个控件」，而是**新代码没有无障碍
+约束**——底部栏是裸 GestureDetector、大量图标按钮没有 tooltip、滑块默认
+裸用 M3ESlider，这些写法以后还会被写出来。
+
+按仓库既有分层落地：
+
+- **AGENTS.md（入口）只放硬规则与索引**：新增一条「无障碍是交付标准」，
+  给出四条最容易踩的硬要求 + 指向专题；任务表加一行无障碍索引。
+- **docs/agents/accessibility.md（新增专题）** 放实现细节、踩坑记录、
+  自查清单与真机走查方法；README 章节映射补第 13 节。
+
+四条硬要求取自本轮真机实测的教训，不是泛泛而谈：
+
+1. 纯图标按钮必须给 tooltip —— 实测「我的」页顶栏两个入口 content-desc
+   全空，盲人无法区分设置与登录。
+2. 滑块禁用裸 M3ESlider —— m3e_core 1.1.6 的 M3ESlider 全文零 Semantics，
+   标准构建下 98/107 个滑块实例对读屏不可见；且 slider 角色必须配
+   onIncrease/onDecrease，只标角色不给动作比不加更糟。
+3. 新增 Semantics 一律写 container: true —— 不加则不是语义边界，实测整页
+   被合并成覆盖 [0,275][1080,1929] 的巨型节点、零 SeekBar。
+4. 整行/整卡只给 label/role/state、不给 onTap —— 与内层 InkWell 动作冲突
+   会把一行拆成两个读屏停点。
+
+同时把一条反直觉的验证边界写进入口与专题：**语义合并类缺陷 widget test
+复现不出来**（slider 属性本身已是语义边界），必须真机开 TalkBack 走查。
+这一点曾让我写过一个失败的反向断言，记下来免得后人再踩。
+from :3367
+commit refs/heads/rust-local-force
+mark :3369
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796616297 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796616297 +0800
+data 686
+feat(windows): 窗口关闭行为支持缩到状态栏或直接退出二选一
+
+设置页「导航与布局」新增 Windows 专属二选一（默认缩到状态栏，保持升级前
+行为）：缩到状态栏 = WM_CLOSE 隐藏窗口到托盘；直接退出 = WM_CLOSE 复用
+托盘菜单「退出」同一握手（停播放落盘、停本地服务、finishExit 真退进程）。
+
+- SettingsRepository 新增 settings_windows_close_to_tray 键（默认 true）
+- 原生 flutter_window 新增 close_to_tray_ 成员与 setCloseBehavior 通道
+- main.dart 冷启动同步持久化值到原生；设置页切换即时下发
+- 补设置搜索索引条目与回环契约测试、文档 W23
+from :3350
+commit refs/heads/rust-local-force
+mark :3370
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796616520 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796616520 +0800
+data 1264
+perf(discover): 发现页滚动卡顿修复——预取缓存命中 + 侧卡取色跳过 + RepaintBoundary 隔离
+
+基于干净 HEAD（不触碰卡片双形态结构），逐项修复发现页上下滑动卡顿：
+
+1. 预取 key 对齐：allowUpscaling 默认 true，与 Image.network 内部一致
+   —— ResizeImageKey 相等性含此参数，之前传 false 导致预取 key 恒不匹配，
+   预取从来没命中过渲染缓存，上下滑揭示新卡全在主线程现场解码（真凶）。
+2. 预取覆盖 6→10 张，滚动揭示的每张卡都在预取范围。
+3. hero 解码宽度 480→400，单张主线程解码成本与位图内存各降 ~30%。
+4. 球子树 t=0 不挂载——Opacity(0) 常驻会每帧 saveLayer，滚动时为看不见的球做层化合成。
+5. 侧位卡跳过 PaletteGenerator 取色——_SideContent 不消费 _artworkColor，
+   滚动时 2/3 可见卡省掉无用解码。
+6. 删死代码 _fadeCtrl / isFadingOut——isFadingOut 从没被置 true，
+   hero↔side 的 fade 控制器反转是空转。
+7. scrim + 内容层各包 RepaintBoundary——滚动期间文字/按钮栅格化结果
+   缓存复用，不重复 rasterize。
+
+卡片双形态（hero/side）结构与交互完全不变。轮播 19/19 通过。
+from :3369
+commit refs/heads/rust-local-force
+mark :3371
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796633287 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796633287 +0800
+data 2168
+perf(artist): 写真 banner 清晰层按容器物理宽解码，修复真机「糊」
+
+清晰层 memCacheWidth 硬编码 800，但 banner 是「全宽 × clamp(45% 屏高,
+260,430)+96」的扁容器、BoxFit.cover 按宽铺满，所需解码宽恒等于容器物理宽：
+1080 物理宽（手机 @DPR 2.5~3）被放大 1.35×、1600（平板）2.0×、2560（Windows
+全屏）3.2×——这就是「banner 看着糊」的直接来源。
+
+1. 新增 artistBannerDecodeWidth()：按容器物理宽定档，上限
+   clamp(max(1440, 物理高), 1440, 1920)。下限 1440 防扁容器反推过窄；
+   上限 1920 与本仓写真层既有口径一致（artist_photo_background /
+   am_artist_photo_cover）；物理高参与是因为竖构图写真按宽解码后纵向会被
+   cover 裁掉，容器越矮越不该解太宽。无界约束退回 1440，退化容器钳到 1
+   （ResizeImage 目标为 0 会解出空图）。
+2. 模糊底 32 → 96px：底缘羽化带（占高 35%）内清晰层 alpha 降到 0，露出的
+   就是这层模糊底，32px 放大 34× 有块状台阶；96px 对齐 low_res_blur 的
+   「≤96px 快照」口径，位图仅约 45KB。
+3. 翻页去掉 setState：_currentIndex 只被 _advance 回绕计算读取、不参与
+   build 输出，重建只会把 LayoutBuilder/Stack/各层 ShaderMask 在轮播动画
+   最敏感的时段重跑一遍。
+
+feather=false（播放页旧用法）同走 decodeWidth，不再固定 800。
+
+性能：翻页峰值多一张位图——手机 +2.8MB、Windows +7.7MB。上限压到 1440
+即为此（放到 1920 时 Windows 竖图单张 19.7MB、翻页 39MB，不可接受）。
+
+未动：双层 ShaderMask 未合并（混合式不等价，会重新引入历史两次的「羽化带
+细线」）；filterQuality 保持 low（双线性已是上采样最优，medium 需 mipmap
+且 +33% 显存）；渐变曲线、轮播定时器与 active 门控不变。
+
+测试：新增解码档位矩阵 8 组 + widget 层 memCacheWidth 回归钉（含 DPR 变体、
+非 feather 分支）。定向 84 例全绿；全量 widget 回归中 10 例失败已用
+git stash 在基线复现，属既有失败、与本次无关。
+from :3370
+commit refs/heads/rust-local-force
+mark :3372
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796654421 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796654421 +0800
+data 1343
+fix(lyrics): 修复歌词动画设置与渲染的多项问题
+
+- 滑块拖动期间只更新本地标签，松手才写入偏好，避免每帧写 SharedPreferences 并重建整页
+- 将诊断代码块用 kDebugMode 门控，消除 release 构建中副行动画期间的每帧 TextPainter 开销
+- 修复选择模式下 isWaitingForAutoReturn 恒为 true 导致 Ticker 满帧空转的问题
+- 修复内置性能预设的 glowFixedThresholdMs 在 Android 上被 clamp 后与预设值不等、对勾永不命中的问题
+- 扩展 lyric_line_balance 的组合字符分类，覆盖 VS16、肤色修饰符、标签字符与组合键帽，避免拆坏 emoji 序列
+- 修复 _sweepPhase 使用合并后的 totalInk 作分母导致行尾相位超过 1 的问题，新增 totalUnmergedInk 保持与分子同口径
+- 为歌词动画设置页的 20 个滑块补充 formatLabel 回调，使拖动标签实时显示正确格式
+- 更新 lyric-animation-params 文档，修正平台分支描述、项数口径与默认值不符之处
+- 更新 interlude_dots 类头注释，如实描述本地二次调优的时间线，避免误导后续维护
+- 新增两份 LyricKt 对比分析报告与升级方向文档，记录 P0 至 P3 的改进建议
+- 补充对应单元测试，覆盖 emoji 序列拆分、滑块写入时机、Ticker 收敛与扫光分母一致性
+from :3371
+commit refs/heads/rust-local-force
+mark :3373
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796660748 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796660748 +0800
+data 75
+fix(lyrics): freeze inline scroll during auto-return window, not just drag
+from :3372
+commit refs/heads/rust-local-force
+mark :3374
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796663640 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796663640 +0800
+data 843
+feat(lyrics): 实现视觉入场提前量并修复焦点切换连锁问题
+
+- 新增 computeVisualEntryTimes 纯函数，普通间隔提前 600ms、重叠按 70% 且上限 400ms，并夹在安全边界与开唱点之间
+- _focusLineIndex 改用视觉入场时刻判定，仅当当前行人声已唱完且模糊图就绪时才允许让出焦点
+- 修复焦点提前后模糊等级缓存失效遗漏，避免刚唱完的行整行消失
+- 统一上方行判定基准为 _focusLineIndex，消除未染色模糊图与已播色之间的三段跳
+- 焦点让出前预热当前行模糊图，并调整保留基准与距离计算，避免交叉淡化闪烁
+- 焦点变化时复用清晰层退场交接，防止旧焦点行从明亮硬切到暗色
+- 新增 4 个回归测试文件，覆盖模糊等级、染色时序、交叉淡化与退场交接场景
+from :3373
+commit refs/heads/rust-local-force
+mark :3375
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796665082 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796665082 +0800
+data 928
+feat(lyrics): 添加帧工作量计数器与Trace埋点
+
+- 新增LyricFrameWorkCounters累加器与不可变快照，16项计数覆盖几何重算、模糊烘焙、弹簧tick等热路径
+- 视图侧frameWorkCounters默认null，所有埋点对null早退，生产零开销
+- 新增AppleLyricsView.timelineTracing开关（默认关闭），在布局与主/副行模糊烘焙处埋点，采用非闭包写法避免热路径闭包分配
+- 在_recomputeLineHeightsIfNeeded、_onTick、_pruneRenderers、_hitTestLineAt等关键路径插入计数调用
+- 新增视图级测试钉住三条性能契约：静止帧零几何重算/零重烘焙、点击不触发几何重算、计数器关闭不影响渲染
+- 新增累加器单测覆盖各项独立累加、最大值记录、reset归零与快照不可变性
+- 更新P1-6实施记录文档，说明与计划的差异：计数项按本仓热点重定义，Trace站点收敛为3个粗粒度
+from :3374
+commit refs/heads/rust-local-force
+mark :3376
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796667777 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796667777 +0800
+data 857
+feat(lyrics): 细化换行权重并新增整体字号偏移
+
+P2-7 换行权重对齐 LyricKt（lyric_line_balance.dart）：
+- 权重改为「绝对值 x 可用宽^2」，与 LyricKt breakCost 同口径
+- 单字 CJK 词旁断点代价 0.0225 -> 0.1225（AMLL #638，避免拆单字词）
+- 空格 + 脚本切换 -0.16 -> -0.36；标点后接拉丁 -0.36 -> -0.16
+- 单字判定只看断点前（LyricKt cjkWeights[start] 口径）
+- 脚本切换仅在混排时计算，纯中文/纯英文零额外遍历
+
+P2-8 整体字号偏移（lyric_text_size_offset）：
+- 新增偏好项，默认 0，范围 -10~+20px，缩放比下限 0.6
+- 只缩放歌词副行字号，主行与间奏点均不受影响
+- 设置面板加滑块（含 kTvBuild RemoteSlider 分支与实时标签）
+- 新增 7 例单测覆盖零回归、正负向、下限、落盘、间奏点隔离
+from :3375
+commit refs/heads/rust-local-force
+mark :3377
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796668438 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796668438 +0800
+data 627
+feat(lyrics): 引入曲终态收敛（P2-4）
+
+- 曲终判定取全部行 effectiveLineEndTime 的最大值，而非 startTime+duration
+  （KRC 行级 duration 常覆盖尾音甚至延伸至下一行，会把曲终推晚）
+- 曲终后焦点固定末行，不再参与视觉入场提前，避免焦点来回
+- 新增曲终弹簧参数 stiffness=140 / damping=22（对齐 LyricKt medium）
+- 弹簧优先级修正为 曲终 > seeking > 间奏 > 普通：初版放在 seeking 之后，
+  暂停态 isSeeking=true 会把曲终参数覆盖成 90/15，末行仍会微动
+- 新增 6 例单测，已验证回退曲终分支即失败
+from :3376
+commit refs/heads/rust-local-force
+mark :3378
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796700289 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796700289 +0800
+data 1051
+feat(lyrics): 扫光实现 gap 保持（P3-1 最小改动）
+
+按计划建议只做「gap 保持」，未全面重构为 step 列表模型。
+
+- LyricInkSpan 增加可选 beginMs/endMs；合并时保留时间包络并集
+- LyricSweepPath 增加 hasTiming 与 frontXByTime：按真实演唱时间采样，
+  字间间隙期间前端停在上一字末尾等（AMLL WebMaskAnimator 语义）
+- WordRenderer 构建墨迹区间时带上词时间，paintLine 优先用时间采样，
+  无时间信息自动退回原 frontX 相位域（零回归）
+
+修复自测发现的回归：时间采样最初误用合并后区间，逐字歌词相邻字墨迹
+相接会被并成整段、时间包络退化为首字~末字，与各字真实时长脱节，
+表现为「下一个字整体提亮一瞬间」。改为使用未合并的逐字区间，并修正
+afterAll 判断（零时长字不再被误判为全部播完）。
+
+新增 16 例单测，含非均匀字时长用例（合并实现会算出 34.29，正确值 32），
+已验证回退到合并区间即失败。
+from :3377
+commit refs/heads/rust-local-force
+mark :3379
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796706268 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796706268 +0800
+data 1358
+feat(lyrics): 中英文自动间距（P2-3，整行 + KRC 逐字）
+
+新增 lib/core/utils/lyric_autospace.dart（纯 Dart）：
+- CJK<->拉丁、CJK<->数字、数字<->波浪号之间插入全角空格
+- 带 sourceOffset->displayOffset 映射，不改源歌词文本
+- emoji 序列（ZWJ/键帽/区域指示符/肤色修饰符/VS）归 other 不被拆开
+- 无插入时零开销直接返回原串
+
+整行路径：切入点放在换行计划的单元边界（LyricWrapPlanner），
+行文本与行宽由同一处生成，满足「一次生产、多处消费」铁律；
+间距宽度 = 全角空格实测宽 x 0.125（AMLL ScaleXSpan 口径）计入行宽。
+
+KRC 逐字路径：
+- WordRenderer 新增 _wordGapAfter/_wordGapPx，在 _ensureBound 计算，
+  accumWidth 累加时计入间距（间距不绘制字形，只改变落点）
+- forUnits 新增 gapInUnitWidth 模式：间距并入单元宽而不插入行文本，
+  保证换行测宽与逐字落点同源
+
+偏好项 lyric_auto_space 默认开启（纯排版修正，不改断行策略）；
+设置页加开关并重跑索引生成。
+
+实测（fs=50，「我 love 你」）：落点 [0,50,250] -> [0,56.3,262.5]，
+行宽 300 -> 312.5，纯中文落点完全不变。
+
+测试：lyric_autospace_test 16 例 + krc_autospace_probe_test 4 例
+（基线/实测右移/纯中文不变/同源一致）。
+from :3378
+commit refs/heads/rust-local-force
+mark :3380
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796707730 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796707730 +0800
+data 751
+feat(lyrics): 实现系统减弱动态效果支持
+
+- 在 AppleLyricsView 中读取 MediaQuery.disableAnimationsOf 并缓存为 _reduceMotion，与全仓 165 处口径一致
+- 关闭距离模糊、强调辉光、间奏点呼吸与级联错峰四项装饰性动效，保留逐字扫光与行切换
+- 切换至 reduceMotion 时主动清空模糊缓存，避免残留显存占用
+- 为 InterludeDots 与 WordRenderer 增加 reduceMotion 字段，分别实现满亮满尺寸快捷路径与跳过辉光判定
+- 新增 reduce_motion_test.dart 覆盖模糊关闭、焦点保留、间奏点双态与双向切换清缓存共 7 例
+- 更新 P3-4 实施记录文档，标注已落地并说明与计划的偏差（仅读系统设置，未引入独立偏好项）
+from :3379
+commit refs/heads/rust-local-force
+mark :3381
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796708461 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796708461 +0800
+data 571
+feat(lyrics): 为歌词视图添加逐行无障碍语义支持
+
+- 新增 lyric_semantics.dart 纯函数，将播放状态翻译为可朗读文本
+- 在 AppleLyricsView 外层包裹 Semantics 容器，暴露当前行与下一句
+- 使用焦点行而非当前行索引，修复首帧读屏误报"即将开始"的问题
+- 副行（翻译/罗马音）按 displayMode 附着在主行后，用括号区分
+- 添加纯函数与视图级测试，覆盖空歌词、未开唱、末行及越界场景
+- 更新实施计划文档，标注 P3-3 已完成并记录设计取舍与踩坑
+from :3380
+commit refs/heads/rust-local-force
+mark :3382
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796716188 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796716188 +0800
+data 62
+docs(readme): 致谢补充 prism_ui 液态玻璃 UI 组件库
+from :3381
+commit refs/heads/rust-local-force
+mark :3383
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796719570 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796719570 +0800
+data 638
+fix(lyrics): 选择（复制）模式拦截系统返回手势，先退出歌词复制界面
+
+根因：选择模式是 AppleLyricsView 内部覆盖层状态，系统返回先命中宿主播放页 PopScope（只处理 Zen/编辑/TV/收起播放页），手势直接退出 FullPlayer。修复：build() 最外层包 PopScope，canPop=!_selection.isActive，返回时调用既有 _exitLyricSelection() 退出选择模式；嵌套 Scope 就近吞掉本次返回，退出后下一次返回才由宿主收起播放页。覆盖 AM 播放页三种布局与歌词预览页，宿主零改动。回归：新增路由栈返回用例，17/17 全绿。
+from :3382
+commit refs/heads/rust-local-force
+mark :3384
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796721888 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796721888 +0800
+data 815
+feat(windows): 通知改为页面顶部 SnackBar，替换原生 Toast
+
+Windows 端 showToast() 不再走 md3music/desktop_message 原生通道（自绘深灰窗），改由 DesktopSnackHost 订阅 desktopSnackMessages 流呈现顶部 SnackBar：标题栏之下 32dp 起、FullPlayer 展开时随 PlayerPanelSignal.expansion 下移至播放页顶栏之下（避免遮挡右上按钮）、限宽 480 居中、圆角 lg、内边距收窄、secondaryContainer 配色随莫奈色；时长口径不变（短 2s / 长 3.5s），与路由无关。删除 windows/runner/desktop_toast.cpp/.h 及通道注册；Android/iOS/Web 行为不变。同步 AGENTS.md、core-rules、ui-components、tech-stack、windows-desktop 文档口径；更新 app_toast_windows / desktop_playback_keys 测试，新增宿主呈现契约测试。
+from :3383
+commit refs/heads/rust-local-force
+mark :3385
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796727588 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796727588 +0800
+data 688
+feat(mcp): 新增 MCP 调用结果系统通知功能
+
+- 新增 SystemNotificationService，通过 md3music/mcp_notify 通道在 Android 通知栏与 Windows 操作中心投递调用结果
+- Android 端实现通知渠道 mcp_calls，静音投递避免轮询响铃，并处理 Android 13+ 通知权限申请
+- Windows 端实现 WinRT Toast，对标题与正文做 XML 转义防止注入
+- 调用完成后按设置开关与 5 秒节流窗口发送通知，失败时附带参数摘要便于排查
+- 新增设置项 settings_mcp_notify_on_call，默认开启，可在 MCP 设置页即时切换
+- 补充单元测试覆盖默认开启、权限拒绝、开关关闭、节流与失败详情场景
+from :3384
+commit refs/heads/rust-local-force
+mark :3386
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796728983 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796728983 +0800
+data 73
+Merge remote-tracking branch 'origin/rust-local-two' into rust-local-two
+from :3385
+merge :3358
+commit refs/heads/rust-local-force
+mark :3387
+author github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1796740802 +0000
+committer github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1796740802 +0000
+data 32
+chore: update GitHub star trend
+from :3386
+commit refs/heads/rust-local-force
+mark :3388
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796803883 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796803883 +0800
+data 1639
+Merge PR #205 into rust-local-two（歌词升级 + Windows 通知重构 + MCP 通知）
+
+冲突解决说明（4 个文件）：
+
+1. AGENTS.md —— 两边各改了「通知」规则，我方新增了无障碍硬规则。
+   合并策略：采用 PR 的新通知口径（Windows 端走页面顶部 SnackBar），
+   并保留我方「无障碍是交付标准」那条。
+
+2/3. assets/star-history.json、assets/star-trend.svg —— star 统计脚本产物，
+   冲突只是数值旧新之别，取 PR 版本（1697/18 对 1696/17）。
+
+4. lib/modules/settings/lyric_animation_settings_page.dart ——
+   PR 把「歌词动画参数」滑块重构成 _DragLabelSliderTile + ValueListenableBuilder
+   （拖动只改 ValueNotifier，不重建整页）；我方在同一处加了 SemanticSlider
+   语义包装。
+
+   合并策略：保留 PR 的结构，把语义层放到 ValueListenableBuilder **里面**。
+   —— 放外面会让读屏播报的 value 只在提交时更新，拖动过程中念的仍是旧值；
+      放里面才与 PR 的实时拖动手感同频，同时不破坏「拖动不重建整页」。
+   —— 语义名取 widget.title，值取 widget.formatLabel(dragValue)，与屏幕一致。
+
+验证：flutter analyze lib/ 零 error；test/core/a11y/ 与
+test/modules/settings/lyric_animation_settings_page_test.dart 共 37 项全过。
+
+已知既有失败（非本次合并引入）：test/widgets/apple_lyrics/
+apple_lyrics_view_aux_scope_test.dart 的「高斯模糊开启：为有副行的行请求并缓存
+副行模糊图」——已在 PR 原始分支 de97ff95 上复现同样失败，与本合并无关。
+from :3368
+merge :3387
+commit refs/heads/rust-local-force
+mark :3389
+author github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1796835200 +0000
+committer github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1796835200 +0000
+data 32
+chore: update GitHub star trend
+from :3388
+commit refs/heads/rust-local-force
+mark :3390
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796890632 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796890632 +0800
+data 578
+fix(tab): 切回已保活的 tab 重播入场动画，修复 issue #279
+
+根因：壳层 IndexedStack 保活已访问过的 tab，ContentEntrance 入场动画只在首次构建时播放，第二次切回同一 tab 是硬切。修复：壳层维护各 tab 被切到的次数令牌（activationCount），经 pageBuilder 第二参传给 ContentEntrance.replayToken，令牌变化时重播入场；replayToken 默认 0 保持仅首次播放的向后兼容语义。覆盖 ResponsiveShell（手机/TV）与 DesktopShell（Windows），新增 tab_entrance_replay_test 回归测试。
+from :3389
+commit refs/heads/rust-local-force
+mark :3391
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796897493 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796897493 +0800
+data 47
+feat(radio): 支持电台分类与歌曲分页
+from :3390
+commit refs/heads/rust-local-force
+mark :3392
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796897518 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796897518 +0800
+data 50
+feat(radio): 新增独立电台页与连续播放
+from :3391
+commit refs/heads/rust-local-force
+mark :3393
+author github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1796927028 +0000
+committer github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1796927028 +0000
+data 32
+chore: update GitHub star trend
+from :3392
+commit refs/heads/rust-local-force
+mark :3394
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796949373 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796949373 +0800
+data 351
+test(tab): 既有壳层测试适配 pageBuilder 双参签名（issue #279 配套）
+
+pageBuilder 由 Widget Function(String) 改为 Widget Function(String, int) 后，既有测试的调用点需同步适配（(_) 改 (_, _)、局部签名加 activationCount）。纯签名适配，无行为断言改动；不含这些改动测试套件无法编译。
+from :3393
+commit refs/heads/rust-local-force
+mark :3395
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796978243 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796978243 +0800
+data 250
+feat(player): 播放页封面按需升级1440并支持400画质开关
+
+音频 ready 后再请求高清封面，启动与缓冲阶段保留400，持续失败时回落；新增默认关闭的400画质设置，缩略图和相邻歌曲预取保持400。
+from :3394
+commit refs/heads/rust-local-force
+mark :3396
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796981369 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1796981369 +0800
+data 838
+feat(discover): 推荐区新增「卡片发现UI」开关，关闭回列表展示
+
+- 发现页管理新增「卡片发现UI」开关（默认关闭）：开启时每日推荐/新歌速递/新碟上架/刷歌推荐统一用大卡片轮播；关闭时恢复原来的竖排四行歌曲列表与小封面专辑网格
+- 新碟上架支持卡片形态：点卡片「播放」按该专辑拉取曲目并从第一首起播，收藏复用 AlbumFavoriteButton，卡片收藏段沿用同款按压样式
+- DiscoverSongCard/DiscoverSongCarousel 增加可选 favoriteActionBuilder，专辑卡无需另写一套轮播
+- 收藏自定义段收成单一语义停点（label + 动作），避免读屏在同一颗心上停两次
+- 修正新碟上架「查看全部」误写为新歌速递的 tooltip；补充开关默认值、持久化与管理面板测试
+from :3395
+commit refs/heads/rust-local-force
+mark :3397
+author github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1797018189 +0000
+committer github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1797018189 +0000
+data 32
+chore: update GitHub star trend
+from :3394
+commit refs/heads/rust-local-force
+mark :3398
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1797045216 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1797045216 +0800
+data 97
+Merge branch 'rust-local-two' of https://github.com/zzyoxml/private_md3music into rust-local-two
+from :3396
+merge :3397
+commit refs/heads/rust-local-force
+mark :3399
+author github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1797099822 +0000
+committer github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1797099822 +0000
+data 32
+chore: update GitHub star trend
+from :3398
+commit refs/heads/rust-local-force
+mark :3400
+author github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1797184423 +0000
+committer github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1797184423 +0000
+data 32
+chore: update GitHub star trend
+from :3399
+commit refs/heads/rust-local-force
+mark :3401
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1797229271 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1797229271 +0800
+data 190
+fix(windows): 修复二次唤起后窗口永久置顶
+
+在临时置顶前保存原 WS_EX_TOPMOST 状态，普通窗口前台化后恢复非置顶；原置顶窗口保持不变。
+
+Refs #286
+from :3400
+commit refs/heads/rust-local-force
+mark :3402
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1797234335 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1797234335 +0800
+data 323
+feat(lyric): 安卓歌词宽度自适应并支持横向移动开关
+
+折叠时按歌词内容测量窗口宽度，展开面板保留最大宽度；横向移动默认关闭，关闭后立即居中并清除旧 X 坐标。
+
+打通 MainActivity 与后台播放服务的配置通道，补充位置计算和面板开关测试。
+from :3401
+commit refs/heads/rust-local-force
+mark :3403
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1797234462 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1797234462 +0800
+data 231
+feat(windows): 桌面歌词按实际内容调整窗口宽度
+
+折叠时测量当前歌词与下一行文本宽度，长歌词仍受工作区上限约束；展开面板使用紧凑宽度，宽度变化时保持窗口中心稳定。
+from :3402
+commit refs/heads/rust-local-force
+mark :3404
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1797234498 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1797234498 +0800
+data 218
+fix(windows): 限制桌面歌词始终位于显示器工作区内
+
+拖动、尺寸变化和恢复持久化位置统一钳制到最近显示器工作区，旧版本遗留的越界坐标也会在启动时收回屏幕。
+from :3403
+commit refs/heads/rust-local-force
+mark :3405
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1797237645 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1797237645 +0800
+data 479
+feat(lyric): 桌面歌词双行优先显示当前句翻译
+
+双行第二行由固定「下一句」改为：当前句有翻译时显示翻译，无翻译（如纯中文歌）时回退下一句原文；单行模式与其他歌词通道不变。
+
+设置页切换行式与原生浮窗配置回传都会立即重推当前行，不必等下一句切行。
+
+新增纯函数用例，并补真实歌词解析到 updateLyric 的链路回归（有翻译/无翻译/单行三种口径）。
+from :3404
+commit refs/heads/rust-local-force
+mark :3406
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1797238290 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1797238290 +0800
+data 557
+fix(windows): 桌面歌词按实际窗口宽度计算行数，修复双行翻译被覆盖
+
+Position() 原先用整屏宽度估算当前行/副行的换行行数，但绘制按缩窄后的窗口宽度换行。词宽刚好等于文本区时取整差会让当前句多折一行，高度却仍按一行计，第二行的翻译被溢出的当前行盖住，表现为「开着双行却看不到翻译」。
+
+改为先按内容定窗口宽度，再用该宽度（窗口宽 - 40）算行数，并在宽度上留 4px 余量；行数、高度与绘制端同口径。
+from :3405
+commit refs/heads/rust-local-force
+mark :3407
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1797238631 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1797238631 +0800
+data 426
+fix(lyric): 桌面歌词副行固定白色，不参与已唱渐变
+
+Android 副行 lyricText2 走的是非逐字分支，会整行套用已唱渐变，和便携版的白色副行不一致。给 GradientTextView 增加纯色模式，副行固定 Color.WHITE，并在创建时兜底设置，不受 applyConfig 调用顺序影响。
+
+Windows 浮窗副行同步改为固定 0xFFFFFFFF，不再取未唱色，两端表现一致。
+from :3406
+commit refs/heads/rust-local-force
+mark :3408
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796735517 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796735517 +0800
+data 865
+fix(player): 修复背景与面板圆角裁剪层级及常驻条下角适配问题
+
+- 将 PageRevealBackdrop 的 ClipRRect 移入 Transform.scale 内侧，使圆角落在内容块自身四角而非屏幕角，修复上拉时背景仍显直角的问题
+- 内层圆角半径按 1/scale 反除，确保缩放后视觉半径等于设备上报的屏幕 r 角
+- 订阅 kSecondaryPlayerEnabled 开关，悬浮 miniplayer 形态下内容区底边贴屏幕底，下方两角也按设备 r 角裁剪；普通形态保持下方两角方角，避免列表底部被裁出大弧
+- 在 playerPanelContour 中按源形态分岔终态圆角：悬浮条（originRadius > 0）四角适配设备 r 角，常驻条仅上方两角适配，下方两角保持方角，防止底缘弧形缺口露出主页面
+- 补充悬浮形态、常驻条下角方角及裁剪层级关系的测试覆盖
+from :3386
+commit refs/heads/rust-local-force
+mark :3409
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796738315 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796738315 +0800
+data 1710
+feat(lyrics): 引入 Ruby 注音（P2-1）
+
+解析 + 模型 + 行盒模型三层落地日语振假名注音，渲染层按 LyricKt 行盒
+模型实现（注音占行盒顶一条窄带，正文本体下移）。
+
+- 模型：新增 LyricRuby(text, {startTime, endTime}) 与 LyricWord.ruby；
+  注音不计入 text，正文排版口径不因注音存在而改变。
+- 解析：实现 TTML s:ruby 六种角色（container/baseContainer/base/text/
+  textContainer/delimiter）；text/textContainer/delimiter 不进正文；
+  注音时间按 word 显式区间 → 容器区间 → fragment 包络三级优先。
+- 行盒模型：新增 lyric_ruby_layout.dart，注音字号 = 正文 × 0.5、
+  带高 = 注音字号 × 1.3；bandsPerRow/rowBodyTops 为测量与三条绘制
+  路径（当前行/非当前行/模糊层）共用唯一来源。
+- 渲染：注音与自己的字水平居中，落点用正文逐字列宽累加。
+
+实测修复两处缺陷：
+1. ruby 容器缩进空白进了正文（別々 变 別々 ）——跳过纯格式化空白，
+   但保留单个空格（逐字歌词里空格是有独立时间的真实分隔字）。
+2. 换行行注音整体右偏一整行宽度——落点误用 _wordStartXs（整行累计、
+   不因换行重置），改为按本行 _wordWidths 重新累加并叠加自动间距。
+
+有意取舍：注音不参与换行列宽（避免长注音挤扁整行）、不参与逐字扫光
+（细笔画小字会闪）、含注音的行不走整行预栅格图（注音会缺失）。
+
+测试 45 项（均验证回退修复即失败）：解析 10、行盒模型 13、像素级 4、
+端到端 4、KRC 覆盖核实 4（在线 KRC 无注音槽位，注音来源仅 TTML）。
+from :3408
+commit refs/heads/rust-local-force
+mark :3410
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796739274 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796739274 +0800
+data 2084
+feat(lyrics): 引入逐字音译与双轨扫光（P2-2）
+
+在 P2-1 的带模型上增加「正文下方音译带」，并让每个字的读音亮度跟随
+该字自己的逐字进度，形成第二条扫光。
+
+- 模型：LyricWord.pronunciation（逐字读音）+ hasWordPronunciation；
+  与 P2-1 的 ruby 并列互不干扰（可同时「上注音、下音译」）。
+- 去重：新增 core/utils/lyric_pronunciation.dart。音译与原文实质相同
+  （折叠空白后相等，或仅分词不同的纯拉丁）时丢弃；逐字音译存在时整行
+  roma 置空，避免同一读音显示两遍。
+- 解析：只认 x-romanization 内部带 begin/end 的 span 作为逐字音译片段，
+  按时间包含关系配对（片段起点落在字区间内，同字多片段顺序拼接）。
+- 音译带：字号 = 正文 × 0.55；带高 = 音译行盒 + 0.15em 间隙，且间隙计入
+  带高，故行高预留与绘制落点同源。位于正文下方，与上方注音带对称；
+  逐视觉行累加。
+- 双轨扫光：音译不建独立时间轴，逐字镜像正文的 _wordDoneRatio
+  （已唱完=1、未开始=0、当前字按字内进度），在未播暗色与已播亮色间插值。
+  结构上不可能出现双轨漂移，也不需要 P3-1 的轨道模型。
+
+与计划的差异（有意）：
+1. 不做「整行音译按字数强行切分」——日语罗马字音节数与汉字数普遍不等
+   （運命の華 4 字 vs unmei no hana 5 段），猜必错位。宁可保留整行音译
+   副行，也不给假装逐字的错数据。
+2. 双轨用「进度镜像」而非四条独立轨道，省掉整套轨道模型。
+
+范围限制：在线 KRC/LRC 只有整行音译，逐字音译仅 TTML 带时间 span 时
+生效（与 P2-1 注音的数据前提一致）。
+
+测试 21 项：解析 11、布局 5、像素级 3、第二条扫光 2（首字唱完后其读音
+平均亮度确实上升）。踩坑记录：WordRenderer.tick 在 _boundLine 为 null 时
+直接返回，测试必须先 prepareFor 绑定行再 tick，否则两时刻像素完全一致。
+from :3409
+commit refs/heads/rust-local-force
+mark :3411
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796745296 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796745296 +0800
+data 1894
+feat(lyrics): 解析 KRC [kana:] 让在线日语歌显示逐字注音
+
+此前 P2-1 的注音只在本地 TTML 生效：在线主力歌词源 KRC 里 [kana:] 标签
+被当作元数据行直接跳过。本次把它解析出来，注音覆盖到在线日语歌。
+
+[kana:] 真实格式（明文，不是 base64）：
+  [kana:1し1きょく…1ゆ(889,168)め(1057,383)…]
+- 1 是 token 分隔符，token 文本即假名读音；
+- 带时间的 token 形如 ゆ(889,168)（begin,dur 毫秒），与 KRC 行时间戳
+  同一绝对时间域；
+- 不带时间的 token 是作词/作曲/编曲的假名，无从对齐，丢弃。
+
+对齐判据：token 的 begin 落在字的 [startTime, startTime+duration) 内。
+用本机 Rust 歌词服务直连酷狗抓取的 4 首真实日语歌验证，357 个带时间
+token 全部命中、零未命中：
+  Lemon 144/546, アイドル 53/329, 紅蓮華 120/516, 糸 84/280
+语义抽查：夢→ゆめ、忘→わす、物→もの、密→みつ、強→つよ、私→わたし。
+覆盖率天然只覆盖汉字（假名本身无需注音），这是正确行为而非数据缺失。
+
+踩到的坑：不能用「假名 + 可选括号」单正则切分——连续 token 上会把前一
+token 的 ) 吃进下一 token 文本，实测得到 60)め、)め 这类脏读音。改为两段
+式：先按序抽出所有 (begin,dur)，再取每段时间戳前「最后一个 1 之后」的
+文本作为该 token 的假名，括号不会渗入文本。
+
+注音只作为附加层写入 LyricWord.ruby，不改字的文本与时间，中文歌（无
+[kana:]）逐像素保持原行为。
+
+测试 7 项：krc_kana_ruby_test 5 例（真实样本产出注音、语义对应、正文零
+回归、中文歌不受影响、无时间 token 被忽略）+ krc_kana_render_e2e_test
+2 例（像素级：注音带确有墨迹；同一行剥掉注音后行高恰好少一条带）。
+from :3410
+commit refs/heads/rust-local-force
+mark :3412
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796746195 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796746195 +0800
+data 2080
+feat(lyrics): 解析粤语 KRC 逐字罗马字，并区分日语假名注音通道
+
+用户指出日语歌也有罗马音，必须与粤语区分。实测确认两种数据的语义与
+渲染通道完全不同：
+
+| 歌              | [kana:] 假名 | [language:] 罗马字 |
+|-----------------|-------------|--------------------|
+| adrenaline(日)  | 无          | 逐字罗马字 19/19   |
+| Lemon(日)       | 有（带时间） | 只有翻译           |
+| 任我行(粤语)    | 无          | 逐字罗马字 59/59   |
+
+故确立规则：有假名走注音（ruby），不再叠加罗马字音译——否则 Lemon 这类
+同时具备两者的歌，同一个字会叠两层读音。
+
+粤语侧新增：KrcParser 解析 [language:] 的逐字罗马字到
+LyricWord.pronunciation，驱动 P2-2 的第二轨扫光。
+- 判据只能用结构：每行元素数 == 该行字数。粤语这里 language=0，但日语
+  同字段是中文翻译，字段名完全不可靠。任一行不等即整体放弃（宁可不显示
+  也不给错位读音）。
+- 只给含 CJK 的字挂音译：实测 roma 会原样返回空格/标点/拉丁
+  （BEYOND→BEYOND、-→-），这些不挂读音。
+- 逐字成功时整行 roma 置空，避免同一读音显示两遍。
+
+实测 4 首粤语歌 202 行全部逐字对齐、零失配，覆盖率 100%：
+任我行 555/555、浮夸 384/384、葡萄成熟时 328/328、真的爱你 407/407。
+语义抽查：天→tin、真→zan、得→da、只→zi、有→yau、你→nei。
+
+视觉上两者也完全不同（已用预览图确认）：粤语是正文下方一条连续罗马字
+带，日语是每个汉字上方的独立小字假名、下方无罗马字带。
+
+测试 12 项：krc_canto_pronunciation 6（真实样本、任我行逐字语义、整行
+roma 置空、只给 CJK、中文歌零回归、行数不匹配整体放弃）+
+krc_jp_vs_canto 4（日语有 kana 不叠音译、日语无 kana 走音译、粤语无注音、
+两者都有只留假名）+ krc_canto_render_e2e 2（像素级：音译带确有墨迹、
+行高含带高）。
+from :3411
+commit refs/heads/rust-local-force
+mark :3413
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796747612 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796747612 +0800
+data 1544
+fix(lyrics): 音译带改为连续排布并修好逐字扫光
+
+真机反馈两个问题：音译「字体间距太密」、且「没有跟上方一样的逐字动画」。
+排查后是两个独立缺陷：
+
+1. 太密：早期每个字的读音各自居中绘制，而罗马字普遍比汉字宽——
+   相邻读音互相重叠，整条看起来挤成一团。改为**整条带连续排布**：
+   每字读音紧跟上一个累加，字间不留空档，观感与 Apple Music 一致。
+   同时按 LyricKt mainAnnotationTrackingEm(-46/2048) 收紧字距，
+   拉丁字母自带较宽 side bearing，小字号下默认字距会显得松垮。
+
+2. 没有逐字动画：扫光前沿计算有 bug——循环每轮都覆盖 front，
+   导致它只反映「最后一个字」的进度，整条带几乎恒为全亮。
+   改为按字序**累积并提前停止**：已唱完的字贡献整段宽度，正在唱的字
+   贡献「宽度 × 字内进度」，其后的字不计。
+
+渲染方式也改为用 clipRect 把带切成已播/未播两段重画，
+与正文扫光的推进方式一致。
+
+像素级证据（同一行三个时刻，音译带左右段平均亮度）：
+  修复前 0ms 左段已是 35.96（伪亮，与 1900ms 完全相同）
+  修复后 0ms 左/右 = 7.63/7.59（全暗），1900ms = 35.96/33.63（全亮）
+  900ms 左段明显亮于右段（扫光前沿存在）
+
+测试 pronunciation_sweep_front_test 3 例：左亮右暗（前沿存在）、
+开唱全暗到唱完全亮、连续排布覆盖率（非逐字居中）。
+from :3412
+commit refs/heads/rust-local-force
+mark :3414
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796750008 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796750008 +0800
+data 1220
+fix(lyrics): 音译带改用主歌词同款羽化扫光，并恢复词间空格
+
+用户要求「一比一复刻主歌词的渐变」，并指出罗马音之间的空格没了。
+
+1. 羽化扫光（替掉硬裁剪）：
+   之前用 clipRect 硬切「已播/未播」，是硬边界、没有过渡带，与主歌词的
+   观感不同。改为完全复用主歌词的 sweep 管线：
+   - sweepRampFor 生成 4 停羽化渐变（过渡带宽 = feather，带内线性斜坡）；
+   - 白字 + saveLayer + BlendMode.modulate 叠加（与 _paintSweepWord 同款）；
+   - splitGradientStops 拆段规避 Impeller mediump/fp16 溢出；
+   - 羽化值取 _sweepFeatherForWord（按字宽+时长自适应），与正文同源。
+
+2. 空格恢复：
+   酷狗 roma 形如 "tin "，尾随空格就是词间分隔。解析时 trim() 把它削掉，
+   拼成整条带后成了 lingsanyugwei 一团。改为 trimLeft()（只去首部对齐
+   空白），保留尾部空格。
+
+像素级证据：
+- 羽化：前沿处有 6 列连续中间亮度台阶（硬边界只会 0~1 列），峰值 255；
+- 空格：全亮态下整条带中间存在 >=4px 的空白间隙。
+（test pronunciation_feather_test 2 例钉住以上两条）
+from :3413
+commit refs/heads/rust-local-force
+mark :3415
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796750430 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796750430 +0800
+data 1355
+feat(lyrics): 副行已播/未播亮度支持自定义
+
+副行（翻译 / 罗马音 / 注音）此前的 alpha 恒为「主行档位 × 0.5」硬编码，
+用户无法单独调节。现在给它自己的已播/未播档位。
+
+- 新增偏好：auxFollowsMain（默认 true）、auxPlayedOpacity（默认 0.5）、
+  auxUnplayedOpacity（默认 0.2），含 setter / 持久化 / reset / 读取。
+- LyricLayout.auxAlphaFor(isPlayed, mainAlpha) 作为渲染侧唯一入口：
+  - 跟随主行 → 主行 × 0.5（**与升级前逐值一致**，默认零回归）；
+  - 不跟随 → 直接用副行自己的绝对值。
+- 三处消费点统一改走该入口：LineRenderer（非当前行副行）、
+  WordRenderer（当前行副行）、apple_lyrics_view 的模糊图烘焙 alpha。
+- 设置页在「未播歌词透明度」后新增「副行亮度跟随主行」开关，
+  关闭后展开「副行已播亮度 / 副行未播亮度」两个滑块。
+
+默认值刻意取主行默认值的 0.5 倍（1.0×0.5=0.5、0.4×0.5=0.2），
+保证升级后观感完全不变；测试 A8 钉住这个换算关系。
+
+测试 lyric_aux_opacity_test 8 例：默认等价旧行为、关闭后不随主行变、
+已播/未播互不影响、重新开启立即生效且保留自定义值、取值钳制、可归零
+隐藏、reset 恢复默认、默认值口径换算。
+from :3414
+commit refs/heads/rust-local-force
+mark :3416
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796751121 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796751121 +0800
+data 995
+fix(lyrics): 修复换行时音译带与下一行字体重叠
+
+真机截图显示：当前行的罗马字带压在了下一行的正文上（换行触发的重叠）。
+
+根因：LyricRubyLayout.rowBodyTops 只堆叠了**注音带**（bands），
+漏掉了下方的**音译带**（pronBands）。于是多视觉行时，第二视觉行的
+正文顶没有为第一行的音译带让位，直接压了上去。
+
+修复：
+- rowBodyTops 新增 pronBands 参数，每视觉行在「正文之后」再累加本行
+  音译带高度，后续行自然下移；
+- WordRenderer / LineRenderer 两处调用都传入 pronunciationBandsPerRow；
+- WordRenderer 的 rubyBodyTops 生成条件由「有注音」放宽为「有注音或有
+  音译」，否则只有音译的行仍走旧回退路径。
+
+不变量：下一视觉行正文顶 >= 上一视觉行「正文底 + 音译带」。
+测试 lyric_wrap_pron_band_test 3 例钉住该不变量，并已验证
+「回退修复即失败」（有效回归）。
+from :3415
+commit refs/heads/rust-local-force
+mark :3417
+author github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1796835556 +0000
+committer github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1796835556 +0000
+data 32
+chore: update GitHub star trend
+from :3387
+commit refs/heads/rust-local-force
+mark :3418
+author Little-White3110 <53994162+Little-White3110@users.noreply.github.com> 1796835833 +0800
+committer GitHub <noreply@github.com> 1796835833 +0800
+data 58
+Merge branch 'zzyoxml:rust-local-two' into rust-local-two
+from :3417
+merge :3389
+commit refs/heads/rust-local-force
+mark :3419
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796837720 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796837720 +0800
+data 73
+Merge remote-tracking branch 'origin/rust-local-two' into rust-local-two
+from :3416
+merge :3418
+commit refs/heads/rust-local-force
+mark :3420
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796867299 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796867299 +0800
+data 566
+fix(lyrics): 逐字罗马音接入副行总开关，关闭开关后模糊图不再拍扁
+
+音译带（正文下方逐字罗马音）此前独立于 showTranslation：三个绘制/预留消费点统一受开关门控，几何缓存键同步纳入开关。整行 roma 经 _mergeField 写回绕过 KRC 解析阶段的置空去重——逐字音译存在时跳过写回。模糊图烘焙高度含带高预留：几何重算时按 pronBand 总计变化整体作废旧图并强制 _syncBlurLevels 重发烘焙请求。播放页 _hasRoma 补 hasWordPronunciation 兜底。
+from :3419
+commit refs/heads/rust-local-force
+mark :3421
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796867307 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796867307 +0800
+data 89
+fix(scripts): 补回 android.ps1 丢失的 UTF-8 BOM，修复 md3.ps1 参数透传失败
+from :3420
+commit refs/heads/rust-local-force
+mark :3422
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796871483 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796871483 +0800
+data 583
+feat(lyrics): 罗马音过长按可用宽度自动换行，不再超出屏幕右缘
+
+wrapPronunciationWords 按读音宽度词级贪心断段（断行单位是字，读音随字走，字间空格已含在酷狗 roma 词尾）；wrappedPronunciationBandsPerRow 提供换行后随行数增长的带高。行高预留（视图几何 + rowBodyTops 让位）与绘制（WordRenderer 当前行 / LineRenderer 非当前行）消费同一份断段结果，每条带行独立对齐、恒落在左右边距内，堆叠带行逐行计入行高。度量测试 B6/B7 与像素测试 S6 钉住。
+from :3421
+commit refs/heads/rust-local-force
+mark :3423
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796876970 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796876970 +0800
+data 448
+test(apple_lyrics): 添加副行开关切换时模糊图作废重烘的回归测试
+
+- 新增测试覆盖关闭副行总开关后旧模糊图作废并按新几何重烘的场景
+- 验证重开开关后模糊图再次按新几何请求烘焙，防止旧图被复用导致拍扁
+- 使用可控渲染器替换真实渲染器，确保烘焙请求次数可精确断言
+- 测试数据包含带音译的歌词行，模拟真机反馈的几何变化条件
+from :3422
+commit refs/heads/rust-local-force
+mark :3424
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796877009 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796877009 +0800
+data 578
+fix(lyrics): 修复逐字罗马音非当前行占位导致行距扩大的问题
+
+- 将音译带高度从静态几何中移除，改为仅当前行动画展开，非当前行不再占位
+- 新增逐行音译带进度动画，与翻译副行共用零位移不变量，切行零瞬移
+- 移除按旧带高烘焙的模糊图失效判定，改为几何重算时统一作废并重烘
+- 更新 WordRenderer 绘制逻辑，音译带随进度从正文底长出，位置与透明度同步缩放
+- 调整测试用例，验证静态行高不含音译带预留，开关切换不影响行高
+from :3423
+commit refs/heads/rust-local-force
+mark :3425
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796898362 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796898362 +0800
+data 753
+fix(lyrics): 修复音译带在间奏重叠、续行羽化与退场消失的问题
+
+- 间奏占位与圆点锚点补上 anchor 行自身副行/音译带展开高度，避免带从行底向下生长时与圆点重叠
+- 自动换行续行带行新增 frontBias 前序已完成宽度，扫光按整条带全局位置推进，消除续行开头羽化伪影
+- 退场行改走 LineRenderer 绘制音译带，按 pronProgress 反向淡出，切行或点击隐藏后不再瞬间消失
+- 收起速度与打开统一为 _auxSwitchDurationMs，音译带动画纳入 Ticker 收敛检测，防止动画期间进度冻结
+- 新增 B8 度量测试钉住续行前沿偏移，S7 像素测试验证退场行淡出中带仍有墨迹，静态几何测试覆盖收起动画
+from :3424
+commit refs/heads/rust-local-force
+mark :3426
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796903229 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796903229 +0800
+data 508
+fix(lyrics): 修复关闭翻译开关后音译带瞬间消失的问题
+
+- 移除渲染器中 showTranslation 的立即短路，改为仅依赖 pronProgress 进度动画
+- 视图在关闭开关时将目标进度置 0，带高预算保留并随动画收起，避免瞬间塌缩
+- 更新静态几何测试，验证关闭开关后带高预算保留而非归零
+- 调整像素测试 S4 为进度归零场景，直接验证渲染器在进度 0 时不绘制音译带
+- 补充文档说明修复口径与测试覆盖
+from :3425
+commit refs/heads/rust-local-force
+mark :3427
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796915414 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796915414 +0800
+data 911
+feat(lyrics): 新增注音（Ruby）总开关并修复注音行重影与换行重叠问题
+
+- 新增注音（Ruby/振假名）总开关，默认开启，关闭后注音带高度归零、行距收紧，正文逐像素不变
+- 将注音开关接入设置页、搜索索引与设置关联，与副行显示范围互相指引
+- 修复 WordRenderer 换行时用推进前下标查 rubyBodyTops 导致换行后正文与注音画回上一行位置的重叠问题
+- 修复 LineRenderer 多行分支重复计算注音带高度导致清晰字比模糊图低一条带高的问题
+- 修复 AppleLyricsView 入场模糊层未按 blurLevelCrossfade 门控导致关闭渐变切换后旧模糊图永久叠在清晰层上的重影问题
+- 将注音开关纳入几何缓存键与模糊图签名，确保关闭后行高重算、模糊图与清晰层同步
+- 补充注音开关、重影与换行重叠的像素级与端到端测试
+from :3426
+commit refs/heads/rust-local-force
+mark :3428
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796923802 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796923802 +0800
+data 334
+feat: 新增液态玻璃播放条下沉胶囊功能，与导航栏滚动收起互斥
+
+新增播放条下沉开关及相关逻辑，实现主界面滚动时液态玻璃下播放条下沉为胶囊，两端显示导航圆钮
+处理与导航栏滚动收起的互斥逻辑，新增相关配置项与测试用例，确保功能正常运行
+from :3427
+commit refs/heads/rust-local-force
+mark :3429
+author Little-White3110 <53994162+Little-White3110@users.noreply.github.com> 1796920577 +0800
+committer GitHub <noreply@github.com> 1796920577 +0800
+data 58
+Merge branch 'zzyoxml:rust-local-two' into rust-local-two
+from :3418
+merge :3392
+commit refs/heads/rust-local-force
+mark :3430
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796923816 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796923816 +0800
+data 106
+Merge branch 'rust-local-two' of https://github.com/Little-White3110/private_md3music into rust-local-two
+from :3428
+merge :3429
+commit refs/heads/rust-local-force
+mark :3431
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796953168 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796953168 +0800
+data 586
+feat(lyrics): ruby 注音带接入主行光前沿，逐字亮暗与主歌词同步
+
+RubyBandPainter 新增 paintSweep：逐 run 过 sweepRampFor 生成 4 停羽化渐变，白字 + saveLayer + modulate 叠加（与主行 _paintSweepWord 同款），宽 run 拆段规避 fp16 溢出；退化分支单色直绘走注音专用缓存 painter。WordRenderer 当前演唱行把 _sweepFront/_maskX 作为注音光前沿、羽化带宽与主行同源；非当前行/未开唱保持均匀色零回归。新增 ruby_sweep_pixel_test 像素级验证（sweep/classic 双模式 + 均匀对照）。
+from :3430
+commit refs/heads/rust-local-force
+mark :3432
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1796953614 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1796953614 +0800
+data 586
+perf(lyrics): ruby 注音带收紧行高系数与墨迹下移，缩小与主行间距
+
+rubyLineHeight 1.3→1.1（带内留白过大，真机反馈注音与正文间距臃肿）；新增 rubyInkShift=0.1em 按字号缩放的绘制下移量，让墨迹在带内居中贴近正文。测量侧（行盒/行高预留）不动，只挪绘制落点，清晰层/模糊层烘焙同式。实测主字号 40：带高 26→22px，注音↔正文间隙 5px→2px，墨迹上下留白均衡（3px/2px）。D5 阈值按新带高重标定（字形上留白~1.2em 超过 band，2×band 会误报）。
+from :3431
+commit refs/heads/rust-local-force
+mark :3433
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1797001967 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1797001967 +0800
+data 713
+fix(lyrics): ruby 注音墨迹锚定主行墨迹顶点，修复与正文间距过大
+
+rubyInkShift 从固定 em 改为按主行行盒几何自适应：感知间距的主行行盒上留白占大头（字号40实测49px），公式 shift = 带高 - 注音墨迹高 + 主行上留白×校正(1.45) - 目标间隙(0.08em)，把注音墨迹底锚到主行墨迹顶点上方；实测视觉间隙 49px→7px。另修换行行按主行全高算 shift 压进换行行正文的缺陷：paint/paintSweep 改按各视觉行实际行盒高传参（主行全高、换行行0.8x），清晰层/LineRenderer/模糊层烘焙同式。rubyLineHeight 1.1→1.0。回归测试采样区与阈值按新几何重标定，51/51 全过。
+from :3432
+commit refs/heads/rust-local-force
+mark :3434
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1797003194 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1797003194 +0800
+data 656
+fix(lyrics): ruby 换行行注音光前沿换算为该行内坐标，修复已播进度跟随第一行
+
+主行正文按 wordStartX 逐字抵消整行坐标（sweepRowOffset），注音此前直接把整行坐标当该行前沿，导致换行行的注音跟随第一行进度整体提亮（真机「ruby 换行后已播进度异常」）。修复：rubyFrontRow = 整行前沿 - 该行行首整行 x（_wordStartXs[rowStart]），前沿未到该行时差值为负、整行注音保持暗态。新增 S4/S5 像素回归：当前字在第 1 行时该行注音按真实进度逐字亮暗；当前字在第 0 行时第 1 行注音保持暗态。53/53 全过。
+from :3433
+commit refs/heads/rust-local-force
+mark :3435
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1797005444 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1797005444 +0800
+data 739
+fix(lyrics): UGC KRC 字时间提前跑完时罗马音按行时长均摊，修复扫光快于真实演唱
+
+排查（Windows 端直连酷狗取数）：陀飞轮官方 KRC 字时间覆盖 65/65 行=100%、roma 配对 65/65，数据无错位；真机「有些粤语歌罗马音太快」指向 UGC/劣质 KRC（字级时间覆盖远小于行级 duration）。修复：LyricRubyLayout.pronTimingUnreliable 判据（字覆盖 < 75% 行时长），WordRenderer._pronDoneRatio 在此情况下每字等分行时长（[i×行时长/n,(i+1)×行时长/n)），扫光铺满整行按真实行进度推进；正常数据零改动，主文本不动。新增 pron_timing_remap_test（纯函数 4 + 像素级中段暗/行尾亮对照），59/59 全过。
+from :3434
+commit refs/heads/rust-local-force
+mark :3436
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1797007142 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1797007142 +0800
+data 616
+fix(lyrics): 罗马音带逐字进度加指数平滑，与主文本同步收敛消除快于歌词观感
+
+真机插桩数据推翻前次根因：问题歌 153/153 行字时间覆盖=100%、均摊不触发，两轨道同钟同步。观感快的真因是渲染不对称：主文本亮暗为跨字宽软渐变+指数平滑（attack 50/release 7，收敛 60~170ms），罗马音带硬阶跃（字始即整亮）→ 视觉上罗马音总比主文本先亮完。修复：_pronSmoothed 数组在 tick 按与主文本 alpha 完全同款的 decay 收敛，_pronDoneRatio 返回平滑值；均摊分支保留。回归 24/24。
+from :3435
+commit refs/heads/rust-local-force
+mark :3437
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1797084716 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1797084716 +0800
+data 962
+fix(apple_lyrics): 修复读音带行扫光前沿双重计数导致整条提前全亮
+
+- 移除 paintPronunciation 的 frontBias 参数，改为每条带行各自本地扫光：带行独立居中对齐，全局连续扫光在几何上不成立
+- 修复调用方把当前带行自己的已完成宽度先累加再传入 painter、与 painter 内部前沿循环双重计数的问题：前沿虚增会早早越过行宽命中 done 分支，导致整条带提前全亮（真机「罗马音整条亮完时中文才唱到行中间」）
+- 扫光前沿改为按字形区域（不含尾随空格）插值：spans 新增 glyphEnd 记录字形右边界，避免按整段插值导致罗马音比主文本提前约 15%~30% 词窗亮完
+- 已唱完的字仍贡献整段宽度（含尾随空格），空格随 done 分支一起点亮，视觉无感
+- 新增 pron_front_bias_test 回归测试：前字完成、当前字半程时右侧保持暗态，全部完成时整条全亮
+from :3436
+commit refs/heads/rust-local-force
+mark :3438
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1797085208 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1797085208 +0800
+data 514
+fix(lyrics): 修复罗马音扫光前沿在字间空隙瞬移导致的顿挫感
+
+- 扫光前沿改为在整个词窗内连续插值（含字间空隙），消除每字像独立色块般一顿一顿的观感
+- 移除 spans 中的 glyphEnd 字段及尾部空白宽度 trimmed 计算，span 仅保留 start 与 end
+- 正在唱的字前沿由 span.start + (span.glyphEnd - span.start) * p 改为 span.start + (span.end - span.start) * p
+- 更新注释，说明前沿连续推进使整条带观感连贯的几何依据
+from :3437
+commit refs/heads/rust-local-force
+mark :3439
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1797100459 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1797100459 +0800
+data 1061
+fix(lyrics): 修复自动换行逐字罗马音切行时收起动画缺失与行内行距错位
+
+- 退场行音译带 alpha 改用档位亮度 × pronClearFade × pronProgress，不再被
+  主行 blurFade 吞掉，收起动画由 pronProgress 独占驱动；切行首帧未收完的
+  行继续走清晰层，不被模糊图跳过
+- 续行正文让位几何与当前行（WordRenderer）同源：LineRenderer 多行绘制按
+  wrapped 音译带高让位并随进度平滑塌缩，去掉 0.001 门控跳变，修复换行行
+  行内行距异常；音译带收起/展开时长恢复原口径（展开 50% / 收起全长）
+- 模糊图随音译带收起进度淡入（pronBlurFade），清晰层退场期间主行保持可见，
+  与动态行高交接同步，避免静态稳态模糊图与逐帧变化的续行错位；模糊图全程
+  保留绘制
+- updatePerFrame 每帧同步 pronProgress/pronSubHeights 引用
+- 新增回归测试：自动切行收起/展开逐帧动画、退场带不被 blurFade 吞没、
+  当前行与退场行换行续行位置一致
+from :3438
+commit refs/heads/rust-local-force
+mark :3440
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1797100982 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1797100982 +0800
+data 431
+fix(lyrics): 消除自动换行的逐字罗马音展开时行高突变
+
+WordRenderer 续行正文的让位几何此前用 pronProgress > 0.001 门控：展开首帧
+progress 刚越过阈值时 pronBands 从空跳成完整带高，续行被瞬间推开。改为让位
+几何只看本行是否有音译、让位量乘 pronProgress 平滑缩放，与退场行 LineRenderer
+同口径，展开时续行逐渐让位而非瞬间跳变。
+from :3439
+commit refs/heads/rust-local-force
+mark :3441
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1797178536 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1797178536 +0800
+data 259
+refactor(lyrics): 优化歌词视图的代码逻辑并清理冗余代码
+- 移除了不必要的变量声明和空安全判断
+- 简化了辅助底部计算的逻辑
+- 删除了未使用的放大镜颜色常量
+- 修复了空安全告警相关的代码问题
+from :3440
+commit refs/heads/rust-local-force
+mark :3442
+author github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1796927564 +0000
+committer github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1796927564 +0000
+data 32
+chore: update GitHub star trend
+from :3430
+commit refs/heads/rust-local-force
+mark :3443
+author Little-White3110 <53994162+Little-White3110@users.noreply.github.com> 1797003933 +0800
+committer GitHub <noreply@github.com> 1797003933 +0800
+data 58
+Merge branch 'zzyoxml:rust-local-two' into rust-local-two
+from :3442
+merge :3394
+commit refs/heads/rust-local-force
+mark :3444
+author github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1797018584 +0000
+committer github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1797018584 +0000
+data 32
+chore: update GitHub star trend
+from :3443
+commit refs/heads/rust-local-force
+mark :3445
+author github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1797100319 +0000
+committer github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1797100319 +0000
+data 32
+chore: update GitHub star trend
+from :3444
+commit refs/heads/rust-local-force
+mark :3446
+author Little-White3110 <53994162+Little-White3110@users.noreply.github.com> 1797178565 +0800
+committer GitHub <noreply@github.com> 1797178565 +0800
+data 58
+Merge branch 'zzyoxml:rust-local-two' into rust-local-two
+from :3445
+merge :3399
+commit refs/heads/rust-local-force
+mark :3447
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1797178949 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1797178949 +0800
+data 106
+Merge branch 'rust-local-two' of https://github.com/Little-White3110/private_md3music into rust-local-two
+from :3441
+merge :3446
+commit refs/heads/rust-local-force
+mark :3448
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1797182129 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1797218027 +0800
+data 383
+fix(lyrics): 副行模式随歌曲能力自动校正，避免显示不存在的翻译
+
+切歌或歌词加载后，翻译/罗马音能力变化时自动校正副行显示模式：只有音译的歌显示罗马音，两者都有时回落默认翻译。同一首歌内用户长按选定的模式不被后续补包重新解析覆盖，关闭开关也不强行改成不存在的翻译。
+from :3447
+commit refs/heads/rust-local-force
+mark :3449
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1797218054 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1797218054 +0800
+data 383
+fix(lyrics): 副行模式随歌曲能力自动校正，避免显示不存在的翻译
+
+切歌或歌词加载后，翻译/罗马音能力变化时自动校正副行显示模式：只有音译的歌显示罗马音，两者都有时回落默认翻译。同一首歌内用户长按选定的模式不被后续补包重新解析覆盖，关闭开关也不强行改成不存在的翻译。
+from :3448
+commit refs/heads/rust-local-force
+mark :3450
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1797256650 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1797256650 +0800
+data 500
+fix(lyrics): 逐字罗马音带锚定正文基线，消除行距与间奏点偏移
+
+音译带此前画在行盒底之外，整条带高被追加到行下方，导致开启逐字罗马音后行距被撑大、间奏点被顶下。现改为带顶锚定正文基线加降部余量，优先住进行盒自带留白并借用下一行无墨区，默认行距下额外预留为 0；间奏占位与圆点锚点只让出带块可见伸出量，使「带底 → 圆点」间距与关闭逐字音译时一致。
+from :3449
+commit refs/heads/rust-local-force
+mark :3451
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1797261930 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1797261930 +0800
+data 706
+fix(lyrics): 修复日语逐字罗马音显示不全及翻译模式误显音译带
+
+- 日语假名助词与送假名同样带读音，扩展 `_needsReading` 纳入假名区，避免音译带只显示汉字词读音
+- 新增 `LyricPronunciation.lineReading` 统一取整行读音：逐字音译优先按词拼接，否则回退整行 roma，修复锁屏/桌面歌词及 MD3 罗马音模式整行空白
+- 音译带展开进度增加 displayMode 门控：翻译模式下收起，避免与中文译文同时显示
+- 副行开关短按不再重置显示模式，仅切换显隐；模式与歌曲能力对齐仅在换歌/歌词加载时执行
+- 补充日语逐字音译回归测试及音译带模式门控测试
+from :3450
+commit refs/heads/rust-local-force
+mark :3452
+author github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1797184784 +0000
+committer github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1797184784 +0000
+data 32
+chore: update GitHub star trend
+from :3447
+commit refs/heads/rust-local-force
+mark :3453
+author Little-White3110 <Little-White3110@users.noreply.github.com> 1797265684 +0800
+committer Little-White3110 <Little-White3110@users.noreply.github.com> 1797265684 +0800
+data 106
+Merge branch 'rust-local-two' of https://github.com/Little-White3110/private_md3music into rust-local-two
+from :3451
+merge :3452
+commit refs/heads/rust-local-force
+mark :3454
+author Little-White3110 <53994162+Little-White3110@users.noreply.github.com> 1797266867 +0800
+committer GitHub <noreply@github.com> 1797266867 +0800
+data 111
+Merge pull request #206 from Little-White3110/rust-local-two
+
+Fix player UI issues and enhance lyrics features
+from :3407
+merge :3453
+commit refs/heads/rust-local-force
+mark :3455
+author github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1797276472 +0000
+committer github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1797276472 +0000
+data 32
+chore: update GitHub star trend
+from :3454
+commit refs/heads/rust-local-force
+mark :3456
+author zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1797325130 +0800
+committer zzyoxml <137420502+zzyoxml@users.noreply.github.com> 1797325130 +0800
+data 2842
+feat(wallpaper): 自定义壁纸支持本地 MP4，按本机硬解能力放行
+
+壁纸素材支持本地 .mp4（循环 + 静音）。视频控制器做成全应用单例：
+app.dart 全局层、车机底栏、路由转场内嵌层、设置页预览都会各建一份壁纸，
+每建一个 VideoPlayerController 就是一路解码器 + 一块外部纹理，多层叠加会
+直接卡死中低端设备；改为引用计数共享同一控制器与纹理。
+
+控制 CPU：
+
+- 硬解门禁走运行时探测，不是编码白名单。Windows 上问 D3D11
+  ID3D11VideoDevice::GetVideoDecoderProfile 要驱动真实的 decoder profile
+  清单，按族匹配 H.264/HEVC/AV1/VP9；本机没有该编码的硬解就回落默认壁纸，
+  不静默去起软解。
+  最初用 MFTEnumEx + MFT_ENUM_FLAG_HARDWARE，实测三种编码全部 count=0 ——
+  系统硬解 MFT 内部走 DXVA、本身不带该标记，只有厂商私有硬件 MFT 才有，
+  拿它做判据会把 H.264 一起拦掉。
+- 窗口不可见（最小化 / 收进托盘）时释放控制器。video_player_win 的帧循环
+  是 WaitForVBlank 驱动的，不知道窗口被隐藏，最小化挂机会让软解线程持续空转。
+  原生 runner 在 WM_SIZE / WM_SHOWWINDOW 上报 onWindowVisibility。
+- 视频壁纸不套高斯模糊：全屏外部纹理逐帧高斯是稳定掉帧源，且 ImageFiltered
+  对 Texture 的采样在部分后端不生效。
+
+实测（i5-10400 / UHD 630，2854x1606 素材）：
+
+| 场景                   | CPU（单核） |
+|------------------------|-------------|
+| 图片壁纸（基线）        | 0.9%        |
+| H.264 壁纸（最大化）    | 22%         |
+| H.264 壁纸（最小化）    | 4%          |
+| AV1 壁纸（本机无硬解）  | 0%（回落）  |
+| AV1 壁纸（门禁前）      | 533%        |
+
+其它：
+
+- 视频壁纸不做莫奈取色（把 mp4 整个读成字节喂 PaletteGenerator 无意义，
+  白吃几十上百 MB 内存），路径变化时直接清空取色结果。
+- 选择器放开 .mp4：Windows 走 file_selector，Android 用 EXTRA_MIME_TYPES
+  附加 video/mp4（type 仍是 */*，不放开其它视频容器），扩展名推断支持 mp4。
+- 界面上不宣传视频：设置页文案保持「选择背景图片」，不弹「背景视频已设置」
+  提示，搜索索引不加视频别名。支持但不推荐。
+- 顺带修复 Windows 生成插件注册表缺 file_selector_windows 的问题：
+  HEAD 的 generated_plugin_registrant.cc 没有注册它，而
+  BackgroundImageLoader 在 Windows 上完全依赖 openFile，
+  「选择背景图片」会点了没反应。
+
+测试：新增 wallpaper_video_test（编码解析 / 硬解探测候选 / 可见性门禁 /
+引用计数）、app_background_video_test（素材分流：mp4 走视频层、图片与其它
+容器回落图片层）。
+from :3455
+commit refs/heads/rust-local-force
+mark :3457
+author github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1797376636 +0000
+committer github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> 1797376636 +0000
+data 32
+chore: update GitHub star trend
+from :3456

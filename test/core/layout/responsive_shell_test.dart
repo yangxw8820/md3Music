@@ -131,7 +131,7 @@ void main() {
               key: key,
               visibleTabs: const [TabItem(id: 'favorites', label: '收藏')],
               selectedIndex: 0,
-              pageBuilder: (_) => Builder(
+              pageBuilder: (_, _) => Builder(
                 builder: (context) => TextButton(
                   child: const Text('详情入口'),
                   onPressed: () => AdaptiveNav.openDetail(
@@ -193,7 +193,7 @@ void main() {
               );
             },
           ),
-          pageBuilder: (_) => Builder(
+          pageBuilder: (_, _) => Builder(
             builder: (context) {
               tabContext = context;
               return const Scaffold(
@@ -273,7 +273,7 @@ void main() {
           key: shellKey,
           visibleTabs: const [TabItem(id: 'settings', label: '设置')],
           selectedIndex: 0,
-          pageBuilder: (_) => PopScope(
+          pageBuilder: (_, _) => PopScope(
             canPop: false,
             onPopInvokedWithResult: (didPop, _) {
               if (!didPop) backs++;
@@ -320,7 +320,7 @@ void main() {
             key: shellKey,
             visibleTabs: const [TabItem(id: 'settings', label: '设置')],
             selectedIndex: 0,
-            pageBuilder: (_) => StatefulBuilder(
+            pageBuilder: (_, _) => StatefulBuilder(
               builder: (context, setState) => PopScope(
                 canPop: level == 0,
                 onPopInvokedWithResult: (didPop, _) {
@@ -370,7 +370,7 @@ void main() {
             key: shellKey,
             visibleTabs: const [TabItem(id: 'discover', label: '发现')],
             selectedIndex: 0,
-            pageBuilder: (_) => page(0),
+            pageBuilder: (_, _) => page(0),
           ),
         ),
       ),
@@ -399,7 +399,7 @@ void main() {
         home: ResponsiveShell(
           visibleTabs: const [TabItem(id: 'discover', label: '发现')],
           selectedIndex: 0,
-          pageBuilder: (_) => Builder(
+          pageBuilder: (_, _) => Builder(
             builder: (context) => Scaffold(
               body: Center(
                 child: TextButton(
@@ -478,7 +478,7 @@ void main() {
           key: shellKey,
           visibleTabs: const [TabItem(id: 'favorites', label: '收藏')],
           selectedIndex: 0,
-          pageBuilder: (_) => Builder(
+          pageBuilder: (_, _) => Builder(
             builder: (context) => Scaffold(
               body: TextButton(
                 child: const Text('打开详情'),
@@ -556,7 +556,7 @@ void main() {
           key: shellKey,
           visibleTabs: tabs,
           selectedIndex: selected,
-          pageBuilder: (id) {
+          pageBuilder: (id, _) {
             return _MountProbe(
               onMount: () => builds.update(id, (v) => v + 1, ifAbsent: () => 1),
               child: Scaffold(
@@ -618,7 +618,7 @@ void main() {
               TabItem(id: 'b', label: 'B'),
             ],
             selectedIndex: 0,
-            pageBuilder: (id) => Center(
+            pageBuilder: (id, _) => Center(
               child: DpadFocusable(
                 key: Key('content-$id'),
                 child: const SizedBox(height: 48, width: 200),

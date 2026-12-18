@@ -72,8 +72,8 @@ class DiscoverSongCard extends StatefulWidget {
     required this.onPlay,
     required this.onFavoriteToggle,
     this.isFavorited = false,
-    this.isFadingOut = false,
     this.centerT = 1.0,
+    this.favoriteActionBuilder,
   })  : isHero = true,
         onTap = null;
 
@@ -82,11 +82,11 @@ class DiscoverSongCard extends StatefulWidget {
     required this.song,
     this.centerT = 0.0,
   })  : isHero = false,
-        isFadingOut = false,
         onPlay = null,
         onFavoriteToggle = null,
         isFavorited = false,
-        onTap = null;
+        onTap = null,
+        favoriteActionBuilder = null;
 
   final Song song;
 
@@ -98,8 +98,10 @@ class DiscoverSongCard extends StatefulWidget {
 
   final bool isFavorited;
 
-  /// 是否正在播放离场淡出（切卡时由父级置 true）。
-  final bool isFadingOut;
+  /// 自定义右侧收藏段（可选）：专辑卡用它接入 [AlbumFavoriteButton]。
+  /// 提供后不再渲染默认的心形按钮，但左侧「播放」段保持不变。
+  final Widget Function(BuildContext context, VoidCallback onToggle)?
+      favoriteActionBuilder;
 
   /// true = 主位大卡（带文字与按钮）；false = 两侧窄卡（纯图）。
   final bool isHero;
@@ -126,55 +128,24 @@ class _DiscoverSongCardState extends State<DiscoverSongCard>
 
   /// 上一次的形态，用来检测「大卡 → 窄卡」这个需要淡出的方向。
 
-  /// 淡出/淡入总控制器。
-  ///
-  /// 为什么淡出要在卡片**内部**做：整张卡外包 AnimatedSwitcher 会让
-  /// CarouselView 同时按两棵子树算权重（实测宽度错乱成 [3,120,208,25]）。
-  /// 而在卡内部控制遮罩与内容的透明度，尺寸始终由轮播决定，不会互相干扰。
-  ///
-  /// 方向语义：
-  /// - 变窄卡（大卡离开中心）→ 播放 **淡出**（1→0），先让文字/遮罩退场；
-  /// - 变回大卡（回到中心）→ 播放 **淡入**（0→1）。
-  late AnimationController _fadeCtrl;
-
   @override
   void initState() {
     super.initState();
-    _fadeCtrl = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 420),
-      value: widget.isHero ? 0.0 : 0.0,
-    );
-    if (widget.isHero) _fadeCtrl.forward();
-    _loadArtworkColor();
+    // 侧位卡不取色：_SideContent 不消费 _artworkColor，省掉 PaletteGenerator 解码
+    if (widget.isHero) _loadArtworkColor();
   }
 
   @override
   void didUpdateWidget(covariant DiscoverSongCard oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.song.id != widget.song.id) _loadArtworkColor();
-
-    // 离场淡出：父级在切卡前把 isFadingOut 置 true，播完再真正切换
-    if (widget.isFadingOut && !oldWidget.isFadingOut && _fadeCtrl.value > 0) {
-      _fadeCtrl.reverse();
+    // 侧位卡不取色（同上）；hero↔side 切换时按新形态决定是否补取
+    if (widget.isHero && !oldWidget.isHero && oldWidget.song.id != widget.song.id) {
+      _loadArtworkColor();
     }
-    if (!widget.isFadingOut && oldWidget.isFadingOut) {
-      _fadeCtrl.forward(from: 0);
+    // song 变了且仍是 hero：重新取色
+    if (widget.isHero && oldWidget.song.id != widget.song.id) {
+      _loadArtworkColor();
     }
-    // 形态切换：大卡 → 窄卡 播淡出；窄卡 → 大卡 播淡入。
-    if (oldWidget.isHero != widget.isHero) {
-      if (widget.isHero) {
-        _fadeCtrl.forward(from: 0);
-      } else {
-        _fadeCtrl.reverse(from: 1);
-      }
-    }
-  }
-
-  @override
-  void dispose() {
-    _fadeCtrl.dispose();
-    super.dispose();
   }
 
   /// 从封面提取主色（复用 ArtworkColorExtractor，自带缓存与失败兜底）。
@@ -228,11 +199,9 @@ class _DiscoverSongCardState extends State<DiscoverSongCard>
               isCurrentSong: isCurrentSong,
               isPlaying: isPlaying,
               isFavorited: widget.isFavorited,
-              // 卡级别的淡入/淡出进度由本 State 持有：切换形态时先播完淡出
-              // 再换成窄卡，所以必须跨 hero/side 两种形态存续（见 didUpdateWidget）。
-              fade: _fadeCtrl,
               onPlay: widget.onPlay!,
               onFavoriteToggle: widget.onFavoriteToggle!,
+              favoriteActionBuilder: widget.favoriteActionBuilder,
             )
           : _SideContent(song: widget.song, isCurrentSong: isCurrentSong,
               colorScheme: colorScheme),
@@ -248,9 +217,9 @@ class _HeroContent extends StatefulWidget {
     required this.isCurrentSong,
     required this.isPlaying,
     required this.isFavorited,
-    required this.fade,
     required this.onPlay,
     required this.onFavoriteToggle,
+    this.favoriteActionBuilder,
   });
 
   final Song song;
@@ -259,14 +228,10 @@ class _HeroContent extends StatefulWidget {
   final bool isPlaying;
   final bool isFavorited;
 
-  /// 卡级别的淡入/淡出进度（0=全透明，1=完全显示）。
-  ///
-  /// 由父 State（_DiscoverSongCardState）持有：它在大卡↔窄卡切换时驱动
-  /// 淡出/淡入，生命周期跨两种形态。这里只消费进度，不再自建控制器。
-  final AnimationController fade;
-
   final VoidCallback onPlay;
   final VoidCallback onFavoriteToggle;
+  final Widget Function(BuildContext context, VoidCallback onToggle)?
+      favoriteActionBuilder;
 
   @override
   State<_HeroContent> createState() => _HeroContentState();
@@ -274,17 +239,9 @@ class _HeroContent extends StatefulWidget {
 
 class _HeroContentState extends State<_HeroContent>
     with SingleTickerProviderStateMixin {
-  /// 遮罩**基色**的补间（颜色变化用），与 [_fade] 的透明度分开：
-  /// - 颜色：取色到位/换歌时 420ms 插值，避免色值跳变；
-  /// - 透明度：由父级 fade 统一驱动（淡入淡出）。
+  /// 遮罩基色的补间（取色到位/换歌时 420ms 插值，避免色值跳变）。
   late ColorTween _tween;
   late AnimationController _colorCtrl;
-
-  /// 内容层（歌名 / 歌手 / 按钮）的透明度：直接跟随父级 fade。
-  late final Animation<double> _contentFade = CurvedAnimation(
-    parent: widget.fade,
-    curve: Curves.easeOut,
-  );
 
   @override
   void initState() {
@@ -358,33 +315,29 @@ class _HeroContentState extends State<_HeroContent>
           borderRadius: 0,
         ),
         // 底部 scrim：颜色由 AnimatedBuilder 逐帧插值，出现/变色都平滑。
-        //
-        // **alpha 必须乘上动画进度**：只对颜色做 ColorTween 时，渐变里的
-        // 0.28/0.72/0.94 是写死的，遮罩会在第一帧就以全强度出现（实测
-        // scrimMidAlpha 全程恒为 0.28），观感就是「没有淡入」。
-        // 这里把三段 alpha 都乘 `_fadeProgress`，整层从不透明淡到目标强度。
         Positioned.fill(
-          child: AnimatedBuilder(
-            animation: Listenable.merge([_colorCtrl, widget.fade]),
-            builder: (context, _) {
-              final base = _tween.evaluate(_colorCtrl) ?? colorScheme.scrim;
-              final k = _contentFade.value; // 0→1 的整体淡入进度
-              return DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [
-                      Colors.transparent,
-                      base.withValues(alpha: 0.28 * k),
-                      base.withValues(alpha: 0.72 * k),
-                      base.withValues(alpha: 0.94 * k),
-                    ],
-                    stops: const [0.28, 0.50, 0.74, 1.0],
+          child: RepaintBoundary(
+            child: AnimatedBuilder(
+              animation: _colorCtrl,
+              builder: (context, _) {
+                final base = _tween.evaluate(_colorCtrl) ?? colorScheme.scrim;
+                return DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        Colors.transparent,
+                        base.withValues(alpha: 0.28),
+                        base.withValues(alpha: 0.72),
+                        base.withValues(alpha: 0.94),
+                      ],
+                      stops: const [0.28, 0.50, 0.74, 1.0],
+                    ),
                   ),
-                ),
-              );
-            },
+                );
+              },
+            ),
           ),
         ),
         if (isCurrentSong)
@@ -397,17 +350,16 @@ class _HeroContentState extends State<_HeroContent>
               isPlaying: isPlaying,
             ),
           ),
-        // 内容层（歌名 + 歌手 + 按钮）整体淡入。
+        // 内容层（歌名 + 歌手 + 按钮）。
         //
-        // 与遮罩共用同一个 420ms 控制器：遮罩出现的同时文字/按钮也一起浮出，
-        // 而不是「遮罩瞬间到位、文字忽然出现」。用 FadeTransition 挂在绘制层，
-        // 不影响布局与命中（动画结束后完全不透明、可正常点击）。
+        // RepaintBoundary 隔离滚动期间每帧重建的文本子树：centerT 变 → 父级
+        // 重建 → 本子树 layout，但 RepaintBoundary 内的栅格化结果缓存复用，
+        // 不重复 rasterize 文字/按钮。
         Positioned(
           left: AppSpacing.lg,
           right: AppSpacing.lg,
           bottom: AppSpacing.lg,
-          child: FadeTransition(
-            opacity: _contentFade,
+          child: RepaintBoundary(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               // stretch 而非 start：让子级（含操作条）拿到**确定宽度**。
@@ -455,6 +407,7 @@ class _HeroContentState extends State<_HeroContent>
                   isFavorited: isFavorited,
                   onPlay: onPlay,
                   onFavoriteToggle: onFavoriteToggle,
+                  favoriteActionBuilder: widget.favoriteActionBuilder,
                 ),
               ],
             ),
@@ -483,11 +436,14 @@ class _HeroActionBar extends StatelessWidget {
     required this.isFavorited,
     required this.onPlay,
     required this.onFavoriteToggle,
+    this.favoriteActionBuilder,
   });
 
   final bool isFavorited;
   final VoidCallback onPlay;
   final VoidCallback onFavoriteToggle;
+  final Widget Function(BuildContext context, VoidCallback onToggle)?
+      favoriteActionBuilder;
 
   static const double _height = 48.0;
   static const double _gap = 8.0;
@@ -528,7 +484,7 @@ class _HeroActionBar extends StatelessWidget {
       return Expanded(
         child: SizedBox(
           height: _height,
-          child: _PressableSegment(
+          child: DiscoverPressableSegment(
             background: bg,
             onPressed: onPressed,
             child: child,
@@ -553,17 +509,25 @@ class _HeroActionBar extends StatelessWidget {
           ),
         ),
         const SizedBox(width: _gap),
-        // 右半：收藏（直接切换，不弹菜单）
-        segment(
-          bg: isFavorited
-              ? colorScheme.primary
-              : colorScheme.primary.withValues(alpha: 0.85),
-          onPressed: onFavoriteToggle,
-          child: Icon(
-            isFavorited ? Icons.favorite : Icons.favorite_border,
-            size: 22,
+        // 右半：收藏（直接切换，不弹菜单）。专辑卡用自定义段接管收藏。
+        if (favoriteActionBuilder != null)
+          Expanded(
+            child: SizedBox(
+              height: _height,
+              child: favoriteActionBuilder!(context, onFavoriteToggle),
+            ),
+          )
+        else
+          segment(
+            bg: isFavorited
+                ? colorScheme.primary
+                : colorScheme.primary.withValues(alpha: 0.85),
+            onPressed: onFavoriteToggle,
+            child: Icon(
+              isFavorited ? Icons.favorite : Icons.favorite_border,
+              size: 22,
+            ),
           ),
-        ),
       ],
     );
   }
@@ -577,8 +541,9 @@ class _HeroActionBar extends StatelessWidget {
 ///
 /// 不用 M3EFilledButton：它的按压只改圆角/内边距（m3e 的 pressedRadius
 /// 形变），在纯色胶囊上没有「按下去」的体感，也不便叠加自定义缩放。
-class _PressableSegment extends StatefulWidget {
-  const _PressableSegment({
+class DiscoverPressableSegment extends StatefulWidget {
+  const DiscoverPressableSegment({
+    super.key,
     required this.background,
     required this.onPressed,
     required this.child,
@@ -589,10 +554,11 @@ class _PressableSegment extends StatefulWidget {
   final Widget child;
 
   @override
-  State<_PressableSegment> createState() => _PressableSegmentState();
+  State<DiscoverPressableSegment> createState() =>
+      _DiscoverPressableSegmentState();
 }
 
-class _PressableSegmentState extends State<_PressableSegment> {
+class _DiscoverPressableSegmentState extends State<DiscoverPressableSegment> {
   bool _pressed = false;
 
   @override
@@ -692,6 +658,7 @@ class DiscoverSongCarousel extends StatefulWidget {
     required this.songs,
     required this.onPlay,
     this.onFavoriteToggle,
+    this.favoriteActionBuilder,
     this.regionKey,
     this.onSeeMore,
   });
@@ -703,6 +670,13 @@ class DiscoverSongCarousel extends StatefulWidget {
 
   /// 收藏切换回调（index 为该曲在主位卡中的下标）。
   final void Function(int index)? onFavoriteToggle;
+
+  /// 自定义主位卡右侧收藏段（可选），index 为主位卡下标。
+  final Widget Function(
+    BuildContext context,
+    int index,
+    VoidCallback onToggle,
+  )? favoriteActionBuilder;
 
   final String? regionKey;
 
@@ -1059,6 +1033,10 @@ class _DiscoverSongCarouselState extends State<DiscoverSongCarousel>
                     // 末卡右缘（跟手左移后）的中点
                     animation: _pullT,
                     builder: (context, _) {
+                      // t=0 时不挂球子树：Opacity(opacity:0) 仍每帧 saveLayer
+                      //（离屏渲染整棵球 + ClipPath 多边形路径），常驻会在
+                      // 垂直滚动每一帧为看不见的球做层化合成。
+                      if (_pullT.value <= 0) return const SizedBox.shrink();
                       final cardRightNow =
                           cardRight - _pullT.value * DiscoverCarouselMetrics.seeMorePullThreshold;
                       final centerXNow = (vw + cardRightNow) / 2;
@@ -1116,6 +1094,10 @@ class _DiscoverSongCarouselState extends State<DiscoverSongCarousel>
             centerT: centerT,
             onPlay: () => widget.onPlay(index),
             onFavoriteToggle: () => widget.onFavoriteToggle?.call(index),
+            favoriteActionBuilder: widget.favoriteActionBuilder == null
+                ? null
+                : (context, onToggle) =>
+                    widget.favoriteActionBuilder!(context, index, onToggle),
           )
         : DiscoverSongCard.side(
             key: ValueKey('card-${song.id}'),

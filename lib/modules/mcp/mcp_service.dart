@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
+import '../../core/services/system_notification_service.dart';
 import 'mcp_confirmation.dart';
 import 'mcp_http_server.dart';
 import 'mcp_jsonrpc.dart';
@@ -15,6 +16,10 @@ import 'mcp_tool.dart';
 import 'mcp_tools_library.dart';
 
 enum McpStatus { stopped, starting, running, error }
+
+/// 系统通知节流间隔：AI 轮询类工具（md3_get_player_state / md3_wait_for_player_event）
+/// 可能每秒多次调用，通知合并到该窗口内一条，避免通知栏刷屏。
+const Duration kMcpNotifyMinInterval = Duration(seconds: 5);
 
 /// 单次工具调用日志（设置页展示最近 50 条，用于确认"到底连上没有"）。
 class McpCallLogEntry {
@@ -89,6 +94,8 @@ class McpService extends ChangeNotifier {
   String? _lanAddress;
   bool _disposed = false;
   final List<McpCallLogEntry> _log = <McpCallLogEntry>[];
+  /// 上次系统通知时间（节流用；调用日志不受节流影响，仍全量记录）。
+  DateTime? _lastNotifyAt;
 
   McpStatus get status => _status;
   String? get error => _error;
@@ -212,6 +219,31 @@ class McpService extends ChangeNotifier {
     if (_log.length >= 50) _log.removeRange(49, _log.length);
     _log.insert(0, McpCallLogEntry(DateTime.now(), tool, ok, argsSummary));
     notifyListeners();
+    _notifyCall(tool, ok, argsSummary);
+  }
+
+  /// 系统通知（设置开关 + 节流）：与调用日志分离——日志全量记录，通知按
+  /// [kMcpNotifyMinInterval] 合并，避免 AI 轮询类工具刷屏通知栏。
+  ///
+  /// 开关运行时即时生效（每次读当前 `_settings`，无需重启服务）；
+  /// 设置未装载完（null）时不通知，安全默认。
+  void _notifyCall(String tool, bool ok, String? argsSummary) {
+    final settings = _settings;
+    if (settings == null || !settings.notifyOnCall) return;
+    final now = DateTime.now();
+    final last = _lastNotifyAt;
+    if (last != null && now.difference(last) < kMcpNotifyMinInterval) return;
+    _lastNotifyAt = now;
+    // 失败时附参数摘要（≤60 字符）便于从通知栏直接看到传了什么。
+    final detail = ok ? null : argsSummary?.substring(
+      0,
+      argsSummary.length > 60 ? 60 : argsSummary.length,
+    );
+    unawaited(SystemNotificationService.instance.showMcpCallNotification(
+      tool: tool,
+      ok: ok,
+      detail: detail,
+    ));
   }
 
   /// 最近调用日志的可复制文本（最新在前）。

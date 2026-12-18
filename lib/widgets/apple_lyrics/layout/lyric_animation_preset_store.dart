@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -9,7 +10,7 @@ import 'lyric_preferences.dart';
 
 /// 单个歌词动画预设。
 ///
-/// 只承载「歌词动画」页的 18 项参数（见
+/// 只承载「歌词动画」页的 20 项参数（见
 /// [LyricPreferences.animationValueKeys]），不包含模糊/辉光/动态颜色开关。
 /// [platform] 记录该预设的来源平台（android / windows / tv），用于导入导出
 /// 时展示平台标签与跨平台识别。
@@ -133,8 +134,8 @@ class LyricAnimationPresetStore extends ChangeNotifier {
   ///
   /// 这套参数动画最完整（错峰 990ms、上浮 2.5px、衰减 1.1x），
   /// 故在界面副标题里标注「完整动画」。
-  /// Windows 的辉光固定时长上限为 900ms（见
-  /// `maxGlowFixedThresholdMsForCurrentPlatform`），此处按平台折算，
+  /// Windows / Android 的辉光固定时长上限都是 900ms（见
+  /// `maxGlowFixedThresholdMsForCurrentPlatform`），此处按平台上限折算，
   /// 保证应用后与预设值完全一致（对勾可正确命中）。
   static final LyricAnimationPreset performancePreset = LyricAnimationPreset(
     name: performancePresetName,
@@ -154,7 +155,10 @@ class LyricAnimationPresetStore extends ChangeNotifier {
       'blurIntensity': 1.0,
       'glowIntensity': 1.0,
       'glowThresholdFactor': 1.2,
-      'glowFixedThresholdMs': Platform.isWindows ? 900.0 : 1000.0,
+      // 平台上限 Windows/Android 均为 900；低于上限的取上限，避免 setter clamp
+      // 把 1000 压成 900 后与预设值不等、对勾永不命中。
+      'glowFixedThresholdMs': math.min(
+          900.0, LyricPreferences.maxGlowFixedThresholdMsForCurrentPlatform),
       'staggerFromCurrentLine': false,
       'glowThresholdMode': 'fixed',
       'fillMode': 'sweep',

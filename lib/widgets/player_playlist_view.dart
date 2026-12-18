@@ -832,6 +832,7 @@ class PlayerPlaylistViewState extends State<PlayerPlaylistView> {
         child: PlayerArtworkImage(
           artworkUri: song.artworkUri,
           fallbackFilePath: song.localPath,
+          highResolution: false,
           fit: BoxFit.cover,
           backgroundColor: colors.artworkBg,
           iconColor: colors.artworkIcon,

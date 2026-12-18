@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:m3e_core/m3e_core.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:md3music/modules/settings/lyric_animation_settings_page.dart';
 import 'package:md3music/widgets/apple_lyrics/layout/lyric_animation_preset_store.dart';
 import 'package:md3music/widgets/apple_lyrics/layout/lyric_preferences.dart';
@@ -736,6 +737,30 @@ void main() {
       await tester.tap(find.text('删除'));
       await tester.pumpAndSettle();
       expect(LyricAnimationPresetStore.instance.presets, isEmpty);
+    });
+  });
+
+  group('滑块拖动写入时机', () {
+    testWidgets('拖动中只更新本地标签，松手才写偏好', (tester) async {
+      final prefs = LyricPreferences.instance;
+      await pumpPage(tester);
+      final double original = prefs.inactiveScale;
+      final M3ESlider slider = tester.widget<M3ESlider>(
+        find.byType(M3ESlider).first,
+      );
+
+      // 模拟 pointer move：只更新本地 notifier，不写 prefs
+      slider.onChanged!(0.5);
+      await tester.pump();
+      expect(prefs.inactiveScale, equals(original),
+          reason: '拖动中每帧写 prefs 会触发全页重建 + SharedPreferences 落盘');
+
+      // 松手：一次性提交
+      slider.onChangeEnd!(0.5);
+      await tester.pumpAndSettle();
+      expect(prefs.inactiveScale, equals(0.5));
+      final storage = await SharedPreferences.getInstance();
+      expect(storage.getDouble('lyric_inactive_scale'), equals(0.5));
     });
   });
 }

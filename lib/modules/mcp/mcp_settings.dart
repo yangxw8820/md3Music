@@ -18,6 +18,7 @@ class McpSettings {
     this.groupLibraryWrite = true,
     this.groupAppFeatures = true,
     this.requireConfirm = true,
+    this.notifyOnCall = true,
   });
 
   final bool enabled;
@@ -43,6 +44,9 @@ class McpSettings {
   /// 工具被注册表直接拒绝，而不是跳过确认执行）。
   final bool requireConfirm;
 
+  /// 调用结果是否发系统通知（Android 通知栏 / Windows 操作中心），默认 true。
+  final bool notifyOnCall;
+
   /// 组名 → 开关 的快照，供服务端装配注册表。
   Map<String, bool> get groupFlags => <String, bool>{
         kMcpGroupPlayer: groupPlayer,
@@ -62,6 +66,7 @@ class McpSettings {
     bool? groupLibraryWrite,
     bool? groupAppFeatures,
     bool? requireConfirm,
+    bool? notifyOnCall,
   }) =>
       McpSettings(
         enabled: enabled ?? this.enabled,
@@ -74,6 +79,7 @@ class McpSettings {
         groupLibraryWrite: groupLibraryWrite ?? this.groupLibraryWrite,
         groupAppFeatures: groupAppFeatures ?? this.groupAppFeatures,
         requireConfirm: requireConfirm ?? this.requireConfirm,
+        notifyOnCall: notifyOnCall ?? this.notifyOnCall,
       );
 }
 
@@ -95,6 +101,7 @@ class McpSettingsStore {
       groupLibraryWrite: await _repo.getMcpGroupLibraryWrite(),
       groupAppFeatures: await _repo.getMcpGroupAppFeatures(),
       requireConfirm: await _repo.getMcpRequireConfirm(),
+      notifyOnCall: await _repo.getMcpNotifyOnCall(),
       // 首次读取即生成并落盘，保证 token 在会话间稳定
       token: token.isEmpty ? await regenerateToken() : token,
     );
@@ -121,6 +128,7 @@ class McpSettingsStore {
     await _repo.setMcpGroupLibraryWrite(s.groupLibraryWrite);
     await _repo.setMcpGroupAppFeatures(s.groupAppFeatures);
     await _repo.setMcpRequireConfirm(s.requireConfirm);
+    await _repo.setMcpNotifyOnCall(s.notifyOnCall);
     await _repo.setMcpTokenSecure(s.token);
   }
 

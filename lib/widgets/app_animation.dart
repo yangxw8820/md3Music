@@ -68,16 +68,24 @@ class _FadeInUpState extends State<FadeInUp>
 /// 内容入场动画：向上淡入滑动，仅在首次创建时播放。
 /// 与 [FadeInUp] 不同，当父组件 rebuild 时不会重播动画，
 /// 适用于 TabBarView 子页面等需要保持动画状态的场景。
+///
+/// [replayToken] 传值后：每次该值变化就重播一次入场动画（0 = 默认仅首次
+/// 创建时播放）。Tab 壳层（IndexedStack 保活，页面 State 常驻不销毁）用它
+/// 给「切回已访问过的 tab」补播入场——否则第二次切回是硬切（issue #279）。
 class ContentEntrance extends StatefulWidget {
   final Widget child;
   final Duration duration;
   final Offset offset;
+
+  /// 重播令牌：值变化时重播入场；0 = 仅首次创建时播放（向后兼容）。
+  final int replayToken;
 
   const ContentEntrance({
     super.key,
     required this.child,
     this.duration = const Duration(milliseconds: 400),
     this.offset = const Offset(0, 0.08),
+    this.replayToken = 0,
   });
 
   @override
@@ -89,10 +97,12 @@ class _ContentEntranceState extends State<ContentEntrance>
   late AnimationController _controller;
   late Animation<double> _opacity;
   late Animation<Offset> _slide;
+  int _lastToken = 0;
 
   @override
   void initState() {
     super.initState();
+    _lastToken = widget.replayToken;
     _controller = AnimationController(
       vsync: this,
       duration: widget.duration,
@@ -107,6 +117,17 @@ class _ContentEntranceState extends State<ContentEntrance>
       CurvedAnimation(parent: _controller, curve: Curves.easeOutCubic),
     );
     _controller.forward();
+  }
+
+  @override
+  void didUpdateWidget(covariant ContentEntrance oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // 重播令牌变化（tab 壳层每次切 tab 递增当前 tab 的计数）→ 重播入场。
+    // 其余 rebuild（主题/设置等）令牌不变，不重播，保持「仅首次播放」语义。
+    if (widget.replayToken != _lastToken) {
+      _lastToken = widget.replayToken;
+      _controller.forward(from: 0);
+    }
   }
 
   @override

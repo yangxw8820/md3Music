@@ -29,7 +29,7 @@ void main() {
   Future<List<bool>> pumpShell(
     WidgetTester tester,
     TabItem tab,
-    Widget Function(String) page,
+    Widget Function(String, int) page,
   ) async {
     tester.view.physicalSize = phoneSize;
     tester.view.devicePixelRatio = 1.0;
@@ -204,7 +204,7 @@ void main() {
 const _favoritesTab = TabItem(id: 'favorites', label: '收藏', pinnedTitle: true);
 
 /// 普通页面：入口按钮直接 push 到当前 tab 的中央 Navigator。
-Widget _centralEntryPage(String id) => Scaffold(
+Widget _centralEntryPage(String id, int activationCount) => Scaffold(
   body: Center(
     child: Builder(
       builder: (context) => TextButton(
@@ -219,7 +219,7 @@ Widget _centralEntryPage(String id) => Scaffold(
 
 /// 同 _centralEntryPage，但 push 一条 10s 长时长的路由：把「转场中」窗口放大，
 /// 供上报时机用例断言（见「二级上报推迟到路由转场收敛」）。
-Widget _slowCentralEntryPage(String id) => Scaffold(
+Widget _slowCentralEntryPage(String id, int activationCount) => Scaffold(
   body: Center(
     child: Builder(
       builder: (context) => TextButton(
@@ -238,7 +238,7 @@ Widget _slowCentralEntryPage(String id) => Scaffold(
 
 /// 双栏 tab 页面（收藏 / 本地音乐等）：详情入口统一走 AdaptiveNav.openDetail，
 /// 在壳层里会被分派到详情面板的 Navigator。
-Widget _detailEntryPage(String id) => Scaffold(
+Widget _detailEntryPage(String id, int activationCount) => Scaffold(
   body: Center(
     child: Builder(
       builder: (context) => TextButton(
@@ -268,7 +268,7 @@ class _Two extends StatelessWidget {
 
 /// 一级页入口：按钮弹出底部托盘（与本地音乐页 `_showScanMenu` 同族路由：
 /// showM3EModalBottomSheet 内部即 showModalBottomSheet）。
-Widget _sheetEntryPage(String id) => Scaffold(
+Widget _sheetEntryPage(String id, int activationCount) => Scaffold(
   body: Center(
     child: Builder(
       builder: (context) => TextButton(
@@ -288,7 +288,7 @@ Widget _sheetEntryPage(String id) => Scaffold(
 /// 一级页入口：按钮弹出对话框（DialogRoute 同为 PopupRoute）。
 /// useRootNavigator: false 让它落在 tab 内层 Navigator——showDialog 默认落根
 /// Navigator，观察者根本看不见，用例就修不修判据都恒绿、钉不住现状误判。
-Widget _dialogEntryPage(String id) => Scaffold(
+Widget _dialogEntryPage(String id, int activationCount) => Scaffold(
   body: Center(
     child: Builder(
       builder: (context) => TextButton(
@@ -306,7 +306,7 @@ Widget _dialogEntryPage(String id) => Scaffold(
 );
 
 /// 同 _centralEntryPage，但二级页带「弹托盘」按钮，用于「二级判定不回摆」用例。
-Widget _centralEntryPage2(String id) => Scaffold(
+Widget _centralEntryPage2(String id, int activationCount) => Scaffold(
   body: Center(
     child: Builder(
       builder: (context) => TextButton(

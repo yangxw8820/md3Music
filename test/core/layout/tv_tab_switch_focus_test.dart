@@ -172,7 +172,7 @@ class _TvShellHostState extends State<_TvShellHost> {
           child: ResponsiveShell(
             visibleTabs: widget.tabs,
             selectedIndex: _index,
-            pageBuilder: (id) => Center(
+            pageBuilder: (id, _) => Center(
               child: DpadFocusable(
                 debugLabel: 'page-$id',
                 onSelect: () {},

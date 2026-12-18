@@ -14,6 +14,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:md3music/core/glass/glass_localizations.dart';
 import 'package:md3music/data/models/song.dart';
 import 'package:md3music/modules/discover/discover_page.dart';
+import 'package:md3music/modules/discover/discover_sections.dart';
 import 'package:md3music/providers/car_mode_provider.dart';
 import 'package:md3music/providers/device_provider.dart';
 import 'package:md3music/providers/favorites_provider.dart';
@@ -83,6 +84,8 @@ void main() {
     tester.view.physicalSize = const Size(420, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
+    // 「卡片发现UI」默认关闭（关闭为列表），本用例验证卡片形态，先显式开启。
+    await const DiscoverSectionConfig(hidden: {}, cardUi: true).save();
     // 自建实例便于 dispose：部分 provider 构造即起周期 Timer（如 DeviceProvider），
     // 不 dispose 会在 _verifyInvariants 判「Timer still pending」。
     final kugou = _FakeKugou();

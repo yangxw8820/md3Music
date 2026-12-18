@@ -112,6 +112,17 @@ class _McpAgentSectionState extends State<McpAgentSection> {
               unawaited(service.update(settings.copyWith(requireConfirm: v)));
             },
           ),
+          SettingsGroupHeading('调用通知'),
+          // search: 通知 系统通知 toast 提示 反馈 开关
+          AppSwitchTile(
+            title: const Text('调用结果通知'),
+            subtitle: const Text('外部 AI 每次调用 MCP 工具后发系统通知（Android 通知栏 / Windows 操作中心），5 秒内多条合并'),
+            value: settings.notifyOnCall,
+            onChanged: (v) {
+              AppHaptics.lightImpact(HapticCategory.control);
+              unawaited(service.update(settings.copyWith(notifyOnCall: v)));
+            },
+          ),
           SettingsGroupHeading('工具分组'),
           // search: MCP 工具分组 播放控制 开关
           AppSwitchTile(

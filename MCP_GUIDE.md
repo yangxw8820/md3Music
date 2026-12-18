@@ -333,6 +333,9 @@ curl -s -m 10 http://<手机IP>:17888/mcp \
 - **单次调用无自动重试**：工具执行失败不会自动重试（遵循项目写操作约定）
 - **调用可审计**：设置页「最近调用」显示最近 **50** 条（时间 / 工具名 / 成功与否 / **参数摘要**），
   可一键复制
+- **调用结果通知**：默认开启——每次调用（成功/失败/被拦截）完成后发一条系统通知（Android 通知栏
+  渠道 `mcp_calls`、静音投递；Windows 操作中心 Toast），5 秒内多条合并防刷屏。纯反馈通道，
+  **不放宽任何安全闸门**；Android 13+ 首次发送会弹通知权限申请，拒绝后自动静默降级（日志不受影响）
 
 **已知取舍**：关闭二次确认开关意味着接受"AI 可直接执行高风险写操作"（不再弹窗）；令牌加密后
 已 root 设备或整机备份仍可读取。如需最高安全级别：只读模式 + 仅回环 + USB forward（不联网）。
@@ -348,6 +351,7 @@ curl -s -m 10 http://<手机IP>:17888/mcp \
 | 允许局域网访问 | `settings_mcp_bind_lan` | `false` | 开启后绑 `0.0.0.0` 并强制令牌鉴权 |
 | 只读模式 | `settings_mcp_read_only` | `false` | 隐藏并拒绝全部写工具 |
 | 写操作二次确认 | `settings_mcp_require_confirm` | `true` | 高风险写工具弹窗确认，30s 超时拒绝 |
+| 调用结果通知 | `settings_mcp_notify_on_call` | `true` | 调用完成后发系统通知（Android 通知栏渠道 `mcp_calls` / Windows 操作中心 Toast），5 秒内多条合并；Android 13+ 首次会弹通知权限申请，被拒后静默降级 |
 | 工具组：播放与队列 | `settings_mcp_group_player` | `true` | 播放控制与队列工具 |
 | 工具组：检索与发现 | `settings_mcp_group_discovery` | `true` | 搜索/歌词/歌单/榜单/推荐/历史/本地曲库 |
 | 工具组：曲库修改 | `settings_mcp_group_library_write` | `true` | 加歌单、建歌单 |

@@ -413,4 +413,71 @@ void main() {
       expect(clipboardText, 'Main line');
     });
   });
+
+  testWidgets('选择模式下系统返回先退出选择模式，路由不弹出', (tester) async {
+    // 模拟宿主页面栈：首页 push 一个承载歌词视图的路由（真机手势返回走
+    // 的是宿主路由的返回链路，缺拦截时会直接退出宿主页面）
+    SharedPreferences.setMockInitialValues({});
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => Center(
+            child: ElevatedButton(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => Scaffold(
+                    body: Align(
+                      alignment: Alignment.topCenter,
+                      child: SizedBox(
+                        width: 400,
+                        height: 600,
+                        child: AppleLyricsView(
+                          lines: lines,
+                          currentTimeMs: 0,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              child: const Text('open'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    for (int i = 0; i < 30; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+
+    // 长按进入选择（复制）模式
+    await tester.longPressAt(lineZeroCenter(tester));
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(selectionOf(tester).isActive, isTrue);
+
+    // 第一次返回：只退出选择模式，路由仍在栈上（不退出宿主页面）。
+    // 系统返回手势 / 返回键走 maybePop（程序化 pop 会绕过 PopScope 拦截）
+    await tester
+        .state<NavigatorState>(find.byType(Navigator))
+        .maybePop();
+    for (int i = 0; i < 30; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(
+      selectionOf(tester).isActive,
+      isFalse,
+      reason: '手势返回应先退出歌词复制界面，而不是直接退出宿主页面',
+    );
+
+    // 第二次返回：路由才正常弹出回首页
+    tester.state<NavigatorState>(find.byType(Navigator)).pop();
+    for (int i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(find.text('open'), findsOneWidget);
+
+    // AppHaptics 300ms watchdog Timer 触发后再结束，避免 pending Timer
+    await tester.pump(const Duration(milliseconds: 400));
+  });
 }

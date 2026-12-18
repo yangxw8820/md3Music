@@ -207,6 +207,22 @@ class _AccompanyToggleState extends State<AccompanyToggle> {
     if (stepped) AppHaptics.selectionClick(HapticCategory.slider);
   }
 
+  /// a11y: 读屏增减手势的落点——直接把比例设到 [next]（0..1）。
+  ///
+  /// 与拖动路径 [_applyDrag] 共用「本地 setState + 下发 + 触觉」三段，但起点是
+  /// 绝对值而不是位移，所以不走 travelUpPx 换算。守卫与拖动同口径：
+  /// 变化小于 0.005 不响应（细长条上避免无意义的重复下发）。
+  void _applyDragTo(double next) {
+    final clamped = next.clamp(0.0, 1.0);
+    if ((clamped - _dragMix).abs() < 0.005) return;
+    final stepped = (_dragMix * 10).floor() != (clamped * 10).floor();
+    // 本地 setState：伴唱未开启时宿主只记录待生效比例、不会 notifyListeners，
+    // 只靠外部重建的话填充会停住不动。
+    setState(() => _dragMix = clamped);
+    widget.onMixChanged(clamped);
+    if (stepped) AppHaptics.selectionClick(HapticCategory.slider);
+  }
+
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
@@ -231,9 +247,27 @@ class _AccompanyToggleState extends State<AccompanyToggle> {
       child: Align(
         alignment: Alignment.bottomCenter,
         child: Semantics(
+          // 自成语义边界：否则会被外层播放页控件合并，读屏摸不到这颗胶囊。
+          container: true,
           label: widget.adjustable ? '伴唱音量' : '伴唱',
           value: widget.adjustable ? '${(_dragMix * 100).round()}%' : (widget.active ? '已开启' : '已关闭'),
           slider: true,
+          // a11y: 可调状态下补上下滑手势的增减出口。原来只有 label+value，
+          // TalkBack 念得出「伴唱音量 50%」却调不动（讨论区 #278）。
+          // 步长 5%，与音量条 PlayerVolumeTrackBar 同一口径；走 _applyMix
+          // 同一条下发链（触觉 + onMixChanged），不新增第二套逻辑。
+          increasedValue: widget.adjustable
+              ? '${((_dragMix + 0.05).clamp(0.0, 1.0) * 100).round()}%'
+              : null,
+          decreasedValue: widget.adjustable
+              ? '${((_dragMix - 0.05).clamp(0.0, 1.0) * 100).round()}%'
+              : null,
+          onIncrease: widget.adjustable
+              ? () => _applyDragTo((_dragMix + 0.05).clamp(0.0, 1.0))
+              : null,
+          onDecrease: widget.adjustable
+              ? () => _applyDragTo((_dragMix - 0.05).clamp(0.0, 1.0))
+              : null,
           child: GestureDetector(
             key: const ValueKey('accompany-mix-track'),
             behavior: HitTestBehavior.opaque,

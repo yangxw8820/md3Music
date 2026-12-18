@@ -70,6 +70,43 @@ ArtistPhotoHashPick pickArtistPhotoHash(
 double _featherBand(double height) =>
     math.min(160.0, math.max(height, 1.0) * 0.35);
 
+/// 模糊底解码宽（逻辑口径，对齐 `low_res_blur` 的「≤96px 快照」）。
+///
+/// 底缘羽化带（占高 35%）内清晰层 alpha 渐降到 0，**露出的就是这层模糊底**：
+/// 32px 宽被 cover 放大 34×（1080 物理宽）后，块状台阶在羽化带里肉眼可见。
+/// 96px 放大约 11×，观感平滑；位图仅 96×~118 ≈ 45KB，开销可忽略。
+const int _kBlurDecodeWidth = 96;
+
+/// banner 清晰层解码档位（物理像素宽）。
+///
+/// **为什么不能写死**：banner 是「全宽 × clamp(45% 屏高, 260, 430)+96」的扁容器
+/// （见 `artist_photo_header.dart` 的 `artistBannerHeightFor`），`BoxFit.cover`
+/// 按宽铺满，所需解码宽恒等于**容器物理宽**。历史常量 800 在真机上被放大
+/// 1.35×（手机 1080 物理宽）~ 3.2×（Windows 全屏 2560 物理宽），即「banner 糊」。
+///
+/// 上限取 `clamp(max(1440, 物理高), 1440, 1920)`：
+/// - 下限 1440：扁容器不因物理高小就反推过窄，保证桌面/平板不更糊；
+/// - 上限 1920：与本仓写真层既有口径一致（`artist_photo_background`、
+///   `am_artist_photo_cover`），防 4K 全屏解出巨图；
+/// - 物理高参与：竖构图写真按宽解码时纵向会被 cover 裁掉，容器越矮越不该解太宽，
+///   否则裁掉的部分白占显存。
+@visibleForTesting
+int artistBannerDecodeWidth({
+  required double logicalWidth,
+  required double logicalHeight,
+  required double devicePixelRatio,
+}) {
+  final physicalWidth = logicalWidth * devicePixelRatio;
+  final physicalHeight = logicalHeight * devicePixelRatio;
+  // 无界约束（如裸放在 Row/SingleChildScrollView 里）拿不到真实宽度：
+  // 退回下限档，既不溢出也不按 infinity 解。
+  if (!physicalWidth.isFinite) return 1440;
+  final cap = math.max(1440.0, physicalHeight).clamp(1440.0, 1920.0);
+  final width = math.min(physicalWidth, cap);
+  // 退化容器（≈0）不能直接 round 成 0：ResizeImage 目标为 0 会解出空图。
+  return math.max(1, width.round());
+}
+
 double _smoothStep(double t) {
   final c = t.clamp(0.0, 1.0);
   return c * c * (3 - 2 * c);
@@ -338,9 +375,9 @@ class ArtistPhotoBannerState extends State<ArtistPhotoBanner> {
     );
   }
 
-  Widget _page(int index, double h) {
+  Widget _page(int index, double h, int decodeWidth) {
     final url = _shown[index];
-    Widget image({required String role, int? memCacheWidth}) =>
+    Widget image({required String role, required int memCacheWidth}) =>
         CachedNetworkImage(
           key: widget.feather ? ValueKey('$url#$role') : null,
           imageUrl: url,
@@ -351,19 +388,21 @@ class ArtistPhotoBannerState extends State<ArtistPhotoBanner> {
           placeholder: (_, _) => const SizedBox.shrink(),
           errorWidget: (_, _, _) => const SizedBox.shrink(),
         );
-    if (!widget.feather) return image(role: 'plain', memCacheWidth: 800);
+    if (!widget.feather) {
+      return image(role: 'plain', memCacheWidth: decodeWidth);
+    }
     return Stack(
       fit: StackFit.expand,
       children: [
-        // 模糊底：32px 宽解码 + cover 放大（bilinear 即模糊）。
+        // 模糊底：96px 宽解码 + cover 放大（bilinear 即模糊）。
         // 不用 ImageFiltered——滤镜层在 ClipRect 边界留 1px 接缝（真机细线）。
-        image(role: 'blur', memCacheWidth: 32),
+        image(role: 'blur', memCacheWidth: _kBlurDecodeWidth),
         // 清晰层：底缘按遮罩渐隐露出模糊底
         ShaderMask(
           blendMode: BlendMode.modulate,
           shaderCallback: (rect) =>
               artistPhotoSharpBottomMask(rect.height).createShader(rect),
-          child: image(role: 'sharp', memCacheWidth: 800),
+          child: image(role: 'sharp', memCacheWidth: decodeWidth),
         ),
       ],
     );
@@ -376,6 +415,17 @@ class ArtistPhotoBannerState extends State<ArtistPhotoBanner> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final h = constraints.maxHeight;
+        // 清晰层解码宽按容器真实物理尺寸定档（见 [artistBannerDecodeWidth]）：
+        // 固定常量会在高分屏/桌面上被大幅上采样，正是「banner 糊」的根因。
+        final decodeWidth = artistBannerDecodeWidth(
+          logicalWidth: constraints.maxWidth,
+          logicalHeight: h,
+          devicePixelRatio: MediaQuery.devicePixelRatioOf(context),
+        );
+        // 翻页只更新 `_currentIndex`（供 `_advance` 回绕计算），**不 setState**：
+        // 该字段不参与 build 输出，重建只会把 LayoutBuilder/Stack/各层 ShaderMask
+        // 在轮播动画最敏感的时段重跑一遍。
+        void onPageChanged(int index) => _currentIndex = index;
         Widget photos = kTvBuild
             // TV：左右方向键在轮播内翻写真页（遥控无手势翻页路径）。
             //
@@ -395,15 +445,16 @@ class ArtistPhotoBannerState extends State<ArtistPhotoBanner> {
                 child: PageView.builder(
                   controller: _pageController,
                   itemCount: _shown.length,
-                  onPageChanged: (index) => setState(() => _currentIndex = index),
-                  itemBuilder: (context, index) => _page(index, h),
+                  onPageChanged: onPageChanged,
+                  itemBuilder: (context, index) =>
+                      _page(index, h, decodeWidth),
                 ),
               )
             : PageView.builder(
                 controller: _pageController,
                 itemCount: _shown.length,
-                onPageChanged: (index) => setState(() => _currentIndex = index),
-                itemBuilder: (context, index) => _page(index, h),
+                onPageChanged: onPageChanged,
+                itemBuilder: (context, index) => _page(index, h, decodeWidth),
               );
         if (widget.feather) {
           // 主淡出：写真（含模糊带与清晰主体）整体在底缘消融进页面背景。

@@ -762,6 +762,23 @@ void main() {
           ),
         );
 
+    // 先滑到最后一页 + 小拖（球只在末页越界时挂载，t>0）
+    for (var i = 0; i < 3; i++) {
+      await tester.drag(find.byType(PageView), const Offset(-260, 0));
+      for (var k = 0; k < 20; k++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+    }
+    final gesture = await tester.startGesture(
+      tester.getCenter(find.byType(PageView)),
+    );
+    for (var s = 0; s < 2; s++) {
+      await gesture.moveBy(const Offset(-20, 0));
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(find.byIcon(Icons.chevron_right), findsOneWidget,
+        reason: '拖动期间球应挂载');
+
     // 常态六边形：路径贴合球盒
     final path6 = clipAt(const Size(56, 56)).clipper!.getClip(const Size(56, 56));
     final bounds6 = path6.getBounds();
@@ -770,15 +787,11 @@ void main() {
     expect(bounds6.right, lessThanOrEqualTo(56.5));
     expect(bounds6.width, greaterThan(40), reason: '六边形应占满球盒');
 
-    // 拖到 armed（跨过 96dp 阈值）→ morph 动画跑完 → 十二边形路径同样贴合
-    final gesture = await tester.startGesture(
-      tester.getCenter(find.byType(PageView)),
-    );
-    for (var s = 0; s < 8; s++) {
+    // 继续拖到 armed（跨过 96dp 阈值）→ morph 动画跑完（断言在松手前）
+    for (var s = 0; s < 6; s++) {
       await gesture.moveBy(const Offset(-20, 0));
       await tester.pump(const Duration(milliseconds: 16));
     }
-    await gesture.up();
     for (var k = 0; k < 30; k++) {
       await tester.pump(const Duration(milliseconds: 20));
     }
@@ -789,6 +802,7 @@ void main() {
         reason: '十二边形路径左缘应在球盒内');
     expect(bounds12.right, lessThanOrEqualTo(56.5));
     expect(bounds12.width, greaterThan(40), reason: '十二边形应占满球盒');
+    await gesture.up();
     await tester.pump(const Duration(seconds: 1));
   });
 

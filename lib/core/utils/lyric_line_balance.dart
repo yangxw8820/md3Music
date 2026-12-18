@@ -34,22 +34,26 @@ class BalanceUnit {
   final bool isSpace;
 }
 
-// ============== 惩罚/奖励常量（相对可用宽的比例，平方后参与 DP）==============
+// ============== 惩罚/奖励权重（× 可用宽²，与 LyricKt 同口径）==============
 
 /// 单个单元本身就比容器宽时的大惩罚倍数（被迫独立成行）。
 const double _overflowPenaltyMultiplier = 1000;
 
-/// 在 CJK 词组中间断开的惩罚比例。
-const double _cjkBreakPenaltyRatio = 0.15;
+/// 在 **单字 CJK 词** 旁断开的惩罚（AMLL #638：单字词边界代价更高，
+/// 避免把「我 / 爱 / 你」这类单字词拆到行首行尾）。
+const double _cjkSingleCharBreakPenalty = 0.1225;
 
-/// 在普通文本位置（非空格、非标点、非 CJK 词界）断开的惩罚比例。
-const double _normalBreakPenaltyRatio = 0.5;
+/// 在 **多字 CJK 词** 旁断开的惩罚。
+const double _cjkWordBreakPenalty = 0.0225;
 
-/// 在空格处断开的奖励比例。
-const double _spaceBreakRewardRatio = 0.4;
+/// 在普通文本位置（非空格、非标点、非 CJK 词界）断开的惩罚。
+const double _normalBreakPenalty = 0.25;
 
-/// 在标点处断开的奖励比例（比空格略高，优先在标点后换行）。
-const double _punctuationBreakRewardRatio = 0.6;
+/// 在空格处断开的奖励。
+const double _spaceBreakReward = -0.16;
+
+/// 在「空格 + 脚本切换」或「标点后非拉丁」处断开的更强奖励。
+const double _strongBreakReward = -0.36;
 
 /// 单元末尾若是这些字符，判定为「在标点后换行」→ 奖励。
 final RegExp _trailingPunctuationRegex = RegExp(
@@ -64,6 +68,35 @@ bool isCjkCodePoint(int rune) =>
     (rune >= 0xac00 && rune <= 0xd7af) || // 韩文音节
     (rune >= 0xf900 && rune <= 0xfaff); // 兼容汉字
 
+/// 是否是拉丁字母 / 数字码点（用于「脚本切换」判定）。
+bool _isLatinCodePoint(int rune) =>
+    (rune >= 0x41 && rune <= 0x5a) ||
+    (rune >= 0x61 && rune <= 0x7a) ||
+    (rune >= 0x30 && rune <= 0x39) ||
+    (rune >= 0xc0 && rune <= 0x24f);
+
+/// 单元是否「单字 CJK 词」：非空白、且内容恰好是一个 CJK 码点。
+///
+/// 对应 LyricKt `LyricWordBreaks` 的 `singleCjk`：分词结果里长度为 1 的
+/// CJK 词，其相邻断点代价更高（AMLL #638）。
+bool _isSingleCjkUnit(BalanceUnit unit) {
+  if (unit.text.trim().isEmpty) return false;
+  final List<int> runes = unit.text.runes.toList();
+  return runes.length == 1 && isCjkCodePoint(runes.first);
+}
+
+/// 单元的首个非组合码点所属的「脚本」类别（用于脚本切换判定）。
+///
+/// 返回 `'latin'` / `'cjk'` / 空串（其它，含标点与空白）。
+String _scriptOfUnit(BalanceUnit unit) {
+  for (final int rune in unit.text.runes) {
+    if (_isLatinCodePoint(rune)) return 'latin';
+    if (isCjkCodePoint(rune)) return 'cjk';
+    // 跳过标点等其它字符，继续找真正决定脚本的码点
+  }
+  return '';
+}
+
 enum _UnitKind { cjk, latin, space, punctuation, combining, other }
 
 _UnitKind _kindOfRune(int rune) {
@@ -75,8 +108,16 @@ _UnitKind _kindOfRune(int rune) {
       rune == 0x3000) {
     return _UnitKind.space;
   }
-  // 组合附加符号 / ZWJ：必须粘在前一单元上，否则会拆坏带音节的字母
-  if ((rune >= 0x0300 && rune <= 0x036f) || rune == 0x200d) {
+  // 组合附加符号 / ZWJ / 变体选择符 / 肤色修饰符 / 标签字符 / 组合键帽：
+  // 必须粘在前一单元上，否则会拆坏 emoji 序列（如 ❤️、👍🏽、🇨🇳）或带音节的字母
+  if ((rune >= 0x0300 && rune <= 0x036f) ||
+      rune == 0x200d ||
+      rune == 0x20e3 ||
+      rune == 0xfe0e ||
+      rune == 0xfe0f ||
+      (rune >= 0x1f3fb && rune <= 0x1f3ff) ||
+      (rune >= 0x1f1e6 && rune <= 0x1f1ff) || // 区域指示符（国旗）
+      (rune >= 0xe0020 && rune <= 0xe007f)) {
     return _UnitKind.combining;
   }
   if (isCjkCodePoint(rune)) return _UnitKind.cjk;
@@ -164,19 +205,27 @@ List<int> balancedRowStarts(List<BalanceUnit> units, double maxWidth) {
   // 一行放得下就不断行
   if (prefixWidth[n] <= maxWidth) return <int>[0];
 
-  final double penCjk =
-      maxWidth * maxWidth * _cjkBreakPenaltyRatio * _cjkBreakPenaltyRatio;
-  final double penNormal =
-      maxWidth * maxWidth * _normalBreakPenaltyRatio * _normalBreakPenaltyRatio;
-  final double rewardSpace =
-      -(maxWidth * maxWidth * _spaceBreakRewardRatio * _spaceBreakRewardRatio);
-  final double rewardPunctuation =
-      -(
-        maxWidth *
-        maxWidth *
-        _punctuationBreakRewardRatio *
-        _punctuationBreakRewardRatio
-      );
+  // 权重 × 可用宽²（与 LyricKt `breakCost = weights[i] * widthSquared` 同口径）
+  final double widthSquared = maxWidth * maxWidth;
+  final double penCjkSingle = widthSquared * _cjkSingleCharBreakPenalty;
+  final double penCjkWord = widthSquared * _cjkWordBreakPenalty;
+  final double penNormal = widthSquared * _normalBreakPenalty;
+  final double rewardSpace = widthSquared * _spaceBreakReward;
+  final double rewardStrong = widthSquared * _strongBreakReward;
+
+  // 全文是否中英混排：混排时才计算「脚本切换」，避免纯中文/纯英文的额外遍历。
+  bool hasLatin = false;
+  bool hasCjk = false;
+  for (final BalanceUnit unit in units) {
+    final String script = _scriptOfUnit(unit);
+    if (script == 'latin') {
+      hasLatin = true;
+    } else if (script == 'cjk') {
+      hasCjk = true;
+    }
+    if (hasLatin && hasCjk) break;
+  }
+  final bool mixedScript = hasLatin && hasCjk;
 
   // dp[i] = 从单元 i 排到结尾的最小代价；next[i] = i 之后下一行的起始下标
   final List<double> dp = List<double>.filled(n + 1, double.infinity);
@@ -201,13 +250,51 @@ List<int> balancedRowStarts(List<BalanceUnit> units, double maxWidth) {
       double breakPenalty = 0;
       if (j < n) {
         final BalanceUnit prev = units[j - 1];
-        if (_trailingPunctuationRegex.hasMatch(prev.text)) {
-          breakPenalty = rewardPunctuation;
-        } else if (prev.isSpace) {
+        final BalanceUnit after = units[j];
+        // 断点前的字符类别：标点 / 空格 / 其它（对应 LyricKt `weightsAfter`）
+        final bool prevIsPunctuation =
+            _trailingPunctuationRegex.hasMatch(prev.text);
+        final bool prevIsSpace = prev.isSpace;
+        // 断点后第一个非空的脚本（混排时才需要）
+        String followingScript = '';
+        if (mixedScript) {
+          for (int k = j; k < n; k++) {
+            final String s = _scriptOfUnit(units[k]);
+            if (s.isNotEmpty) {
+              followingScript = s;
+              break;
+            }
+          }
+        }
+        // 断点前的脚本（混排时才需要）：从 j-1 往前找第一个非空
+        String precedingScript = '';
+        if (mixedScript) {
+          for (int k = j - 1; k >= 0; k--) {
+            final String s = _scriptOfUnit(units[k]);
+            if (s.isNotEmpty) {
+              precedingScript = s;
+              break;
+            }
+          }
+        }
+        final bool changesScript = mixedScript &&
+            precedingScript.isNotEmpty &&
+            followingScript.isNotEmpty &&
+            precedingScript != followingScript;
+
+        if ((prevIsSpace && changesScript) ||
+            (prevIsPunctuation && followingScript != 'latin')) {
+          // 中英混排的空格处 / 标点后接非拉丁：更强的断行倾向
+          breakPenalty = rewardStrong;
+        } else if (prevIsSpace || prevIsPunctuation) {
           breakPenalty = rewardSpace;
         } else if (isCjkCodePoint(prev.text.runes.last) ||
-            isCjkCodePoint(units[j].text.runes.first)) {
-          breakPenalty = penCjk;
+            isCjkCodePoint(after.text.runes.first)) {
+          // 单字 CJK 词旁代价更高（AMLL #638），避免把单字词拆到行首/行尾。
+          // 与 LyricKt 同口径：只按**断点前**的单元判定是否为单字 CJK 词
+          // （其 `cjkWeights[start]` 只看该断点之前的词），不看断点之后。
+          breakPenalty =
+              _isSingleCjkUnit(prev) ? penCjkSingle : penCjkWord;
         } else {
           breakPenalty = penNormal;
         }

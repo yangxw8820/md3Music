@@ -46,6 +46,11 @@ class WindowsWindowControls {
   /// 复用 WM_CLOSE：有托盘时隐藏到托盘，不绕过既有退出逻辑。
   static Future<void> closeWindow() => _invoke('closeWindow');
 
+  /// 「窗口关闭行为」二选一：true = 缩到状态栏（隐藏窗口），false = 直接退出
+  /// （WM_CLOSE 走 requestQuit 握手真退进程）。设置页切换时下发。
+  static Future<void> setCloseToTray(bool enabled) =>
+      _invoke('setCloseBehavior', <String, Object>{'toTray': enabled});
+
   /// 自绘最大化键的悬停/按压状态。三键行订阅它驱动高亮。
   static final ValueNotifier<WindowsCaptionPointerState> maxButtonPointer =
       ValueNotifier<WindowsCaptionPointerState>(
@@ -117,10 +122,16 @@ class WindowsWindowControls {
     return false;
   }
 
-  static Future<void> _invoke(String method) async {
+  static Future<void> _invoke(
+    String method, [
+    Map<String, Object>? arguments,
+  ]) async {
     if (!isWindowsDesktop) return;
     try {
-      await _channel.invokeMethod<void>(method);
+      await _channel.invokeMethod<void>(
+        method,
+        arguments ?? <String, Object>{},
+      );
     } on MissingPluginException {
       // Widget 测试 / 非同一构建的 runner 没有原生实现。
     } on PlatformException catch (error) {

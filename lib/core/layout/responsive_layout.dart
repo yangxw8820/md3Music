@@ -3,6 +3,9 @@ import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/rendering.dart' show RenderProxyBox;
 import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
 import 'package:m3e_core/m3e_core.dart';
+// prism 的公开 barrel（prism_ui.dart）不导出 Glyph 体系，图标 widget 只能从
+// icons/glyph_icon.dart 取（与 glass_tab_glyphs.dart 的 Glyph 同理）。
+import 'package:prism_ui/icons/glyph_icon.dart';
 import 'package:prism_ui/prism_ui.dart' as prism;
 import 'package:provider/provider.dart';
 
@@ -15,6 +18,7 @@ import '../glass/glass_mode.dart';
 import '../glass/glass_tab_glyphs.dart';
 import '../theme/motion_constants.dart';
 import 'glass_dock_raise.dart';
+import 'glass_sink_row.dart';
 import 'glass_wide_row.dart';
 import 'tv_nav_focus_bridge.dart';
 
@@ -22,6 +26,7 @@ import '../utils/app_haptics.dart';
 import '../../providers/device_provider.dart';
 import '../../providers/tab_config_provider.dart';
 import '../../providers/theme_provider.dart';
+import '../../widgets/glass/glass_controls.dart';
 
 enum ScreenType { compact, medium, expanded }
 
@@ -362,6 +367,25 @@ final ValueNotifier<bool> kHideNavBarOnSecondaryPages =
 final ValueNotifier<bool> kNavBarScrollCollapseEnabled =
     ValueNotifier<bool>(false);
 
+/// 播放条是否在主界面纵向滚动时**下沉到屏幕底部**（**默认 true = 开启**）。
+///
+/// **只在液态玻璃下生效**（`kLiquidGlassSupported && kLiquidGlassEnabled`）：
+/// 非玻璃形态的底部常驻条不参与本开关，行为与改动前一致。
+///
+/// 开启后：手指向上滑时玻璃 Dock 跟手收起，悬浮胶囊随之一路沉到屏幕底部
+/// （胶囊槽位 `bottomOffset = max(dockRaise, safeBottom)`，`dockRaise` 随收起
+/// 进度连续衰减到 0），两端补出「当前页 / 我的」两颗圆钮；向下滑 / 回顶时整体
+/// 回升还原。
+///
+/// **与 [kNavBarScrollCollapseEnabled] 的关系**：两者任一为真都会启用底栏的
+/// 滚动跟手收起（见 [ResponsiveScaffold] 的 `scrollCollapseEnabled` 入参），
+/// 设置页与冷启动播种保证两者不会同时为真。**但胶囊是否跟随下沉不再取决于本
+/// 开关**：玻璃态下胶囊跟随的是 Dock 的实际收起进度（谁触发的都一样），否则
+/// 用旧开关触发收起时 Dock 沉走了、胶囊却停在原位，底部空出一大块
+/// （2026-12-11 报障）。
+final ValueNotifier<bool> kMiniPlayerScrollSinkEnabled =
+    ValueNotifier<bool>(true);
+
 /// 把「路由转场收起」与「滚动跟手收起」合成一条逐帧收起进度：**逐帧取较大值**。
 ///
 /// 两位写入者互不覆盖 —— 任一方向在位就按它的进度渲染底栏，于是
@@ -683,8 +707,14 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold>
   /// 横屏照做只会让底栏无缘无故消失。用户实测反馈（2026-11-27）：开关打开时
   /// 横屏也必须保持底栏常驻。判据取 [MediaQuery.orientationOf]
   /// （`width > height` 即 landscape），与玻璃同排的判据同源。
+  ///
+  /// **底栏已被转场收起时不参与**（`hideNavigation`，即二级页面 / 沉浸态）：
+  /// 那时坞位本来就没了，再叠一层滚动收起只会让胶囊被推到底、还冒出下沉行的
+  /// 补位圆钮（用户 2026-12-11：二级页面不需要播放条下沉为胶囊）。进度会被
+  /// [didChangeDependencies] / [didUpdateWidget] 的复位分支清回 0。
   bool get _scrollCollapseActive =>
       widget.scrollCollapseEnabled &&
+      !widget.hideNavigation &&
       !kTvBuild &&
       MediaQuery.orientationOf(context) != Orientation.landscape;
 
@@ -1008,10 +1038,15 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold>
   /// **50% 是唯一判据**，不看甩动速度：本机制的收起量已经由手指 1:1 给足，
   /// 引入速度预测会在「滑一点就松手」时把底栏甩走，与跟手直觉冲突。
   /// 「减弱动态效果」下直接落端点，不播吸附。
-  void _settleScrollCollapse() {
+  ///
+  /// [forceTarget] 非空时改用它（调用方已定好去向），其余完全同一条通道 ——
+  /// 下沉行左圆钮的「还原导航栏」就走这里（见 [_handleSinkButtonTap]），
+  /// 于是 Dock 回场 / 胶囊上抬 / 内收放开 / 圆钮淡出都是**滚动那一位**逐帧倒放，
+  /// 读起来就是上划的倒放而不是硬切。
+  void _settleScrollCollapse({double? forceTarget}) {
     if (!_scrollCollapseActive) return;
     final double current = _scrollCollapse.value;
-    final double target = current >= 0.5 ? 1.0 : 0.0;
+    final double target = forceTarget ?? (current >= 0.5 ? 1.0 : 0.0);
     if (current == target) return;
     if (_reduceMotion) {
       _scrollCollapse.value = target;
@@ -1157,6 +1192,11 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold>
                     ? MediaQuery.sizeOf(context).width
                     : constraints.maxWidth;
             final bool rail = !glass && usesNavigationRail(breakpointWidth);
+            // 先建布局（Dock 分支会回填 [glassDockSlotHeight]），再算圆钮几何。
+            final Widget layout = rail
+                ? _buildRailLayout(getScreenType(breakpointWidth))
+                : _buildCompactLayout();
+            final List<Widget>? sinkButtons = _buildGlassSinkButtons();
             return BottomChromeScope(
               // 坞位存在性：收起动画期间底栏仍在槽位里（collapse < 1），
               // 播放条据此把净空口径线性过渡（见 BottomChromeScope 的说明）。
@@ -1166,6 +1206,14 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold>
               // **订阅**（而不是对本 InheritedWidget 建立依赖）—— 后者会让整棵
               // 消费子树逐帧重建。
               collapseProgress: _collapse,
+              // 只含**滚动跟手**那一位的独立出口：胶囊左右内收 / 只留播放键 /
+              // 补位圆钮都只许由用户上划驱动，进二级页的转场不得触发
+              // （见 glass_sink_row.dart）。
+              //
+              // 胶囊的**竖直**抬升不读这一位，读合并进度：它跟随的是「Dock 到底
+              // 收起了多少」，不管收起是路由转场还是滚动触发的（见
+              // `SecondaryMiniPlayerHost._dockRaiseOf`）。
+              scrollCollapseProgress: _scrollCollapse,
               // 方向：只服务「胶囊水平回弹包络」（见 glass_wide_row.dart）。
               // 横屏玻璃形态下本进度只由路由转场驱动（滚动收起在横屏下关掉、
               // 见 `_scrollCollapseActive`），故方向与底栏显隐目标同源：
@@ -1174,9 +1222,16 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold>
               // 用 `_chromeHide.status` 不行：动画停在端点时它是 dismissed /
               // completed，与「此刻往哪走」无关。
               collapseAscending: widget.hideNavigation,
-              child: rail
-                  ? _buildRailLayout(getScreenType(breakpointWidth))
-                  : _buildCompactLayout(),
+              // 圆钮挂在 Scaffold **之上**（Stack 的兄弟节点）：Dock 沉出屏幕后
+              // 底栏槽位整段移除，圆钮只能走这条不受槽位影响的层。
+              // **只有玻璃态才包这层 Stack**：非玻璃没有圆钮，子树与改动前逐字节
+              // 相同（玻璃态恒包、类型不随滚动翻转，body 不会被换型重建）。
+              child: glass
+                  ? Stack(
+                      fit: StackFit.loose,
+                      children: <Widget>[layout, ...?sinkButtons],
+                    )
+                  : layout,
             );
           },
         );
@@ -1377,6 +1432,120 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold>
         child: MediaQuery(data: dockData, child: positionedDock),
       ),
     );
+  }
+
+  /// 上划下沉终态补位的两颗圆钮（左 = 当前页，右 = 「我的」）。
+  ///
+  /// 只在「液态玻璃 + 滚动进度 > 0」时出现；**只由滚动那一位驱动**，进二级页的
+  /// 路由转场不会让它们冒出来（见 `glass_sink_row.dart` 的硬约束 1）。
+  ///
+  /// **左钮 = 还原导航栏**：点击把滚动收起进度平滑送回 0（见
+  /// [_handleSinkButtonTap]），效果与上划那一下的倒放等价；右钮只切到「我的」。
+  ///
+  /// 几何与胶囊宿主读同一个表达式：胶囊可见本体底边 = `max(Dock 抬升, 系统净空)`
+  /// + 卡片自带的 12dp 底内边距，圆钮在其上垂直居中；左右外缘取
+  /// [BottomChromeDimens.capsuleSideInset]，胶囊则按
+  /// [resolveGlassSinkCapsuleInset] 内收到两钮之间。
+  ///
+  /// 返回 null = 本帧不渲染（不玻璃 / 开关关 / 还没滚 / 透明度仍为 0）。
+  List<Widget>? _buildGlassSinkButtons() {
+    if (!(kLiquidGlassSupported && kLiquidGlassEnabled.value)) return null;
+    // **不看 [kMiniPlayerScrollSinkEnabled]**：滚动收起一旦真的发生（无论由本开关
+    // 还是旧的「滚动时收起导航栏」触发），Dock 就沉走了，两端必须补位 —— 否则
+    // 屏幕底部只剩一条没有导航入口的胶囊。开关只决定「玻璃下是否启用滚动收起」。
+    final double opacity = resolveGlassSinkButtonOpacity(_scrollCollapse.value);
+    if (opacity <= 0.0) return null;
+    final MediaQueryData mq = MediaQuery.of(context);
+    final double raise = resolveGlassDockRaise(
+      glassShell: true,
+      chromeCollapse: _collapse.value,
+      dockSlotHeight: glassDockSlotHeight,
+    );
+    final double safeBottom = glassSystemBottomInset(mq);
+    final double bottom = resolveGlassSinkButtonBottom(
+      capsuleBottom:
+          (raise > safeBottom ? raise : safeBottom) + kGlassCapsuleRestGap,
+    );
+    final List<String> tabIds = _dockTabIds();
+    final int selected = widget.selectedIndex;
+    final ColorScheme cs = Theme.of(context).colorScheme;
+
+    Widget button({
+      required String tabId,
+      required String tooltip,
+      required bool isCurrent,
+      required int index,
+      required bool alignLeft,
+    }) {
+      final Widget fab = GlassFab(
+        tooltip: tooltip,
+        onPressed: () => _handleSinkButtonTap(index, restoreChrome: alignLeft),
+        icon: GlyphIcon(
+          glassGlyphForTab(tabId),
+          size: 24,
+          // 当前页用选中态（加粗 + 主色），与 Dock 里被选中的那一项同一读法；
+          // 「我的」恒为未选中的描边态。
+          fill: isCurrent ? 1.0 : 0.0,
+          color: isCurrent ? cs.primary : cs.onSurfaceVariant,
+        ),
+      );
+      return Positioned(
+        left: alignLeft ? BottomChromeDimens.capsuleSideInset : null,
+        right: alignLeft ? null : BottomChromeDimens.capsuleSideInset,
+        bottom: bottom,
+        child: IgnorePointer(
+          // 透明度没过半时不让它抢点击（此时 Dock 还在场）。
+          ignoring: opacity < 0.5,
+          child: prism.LiquidGlassFade(
+            // 玻璃面板必须走 prism 自己的淡出层：普通 Opacity 会把它判为离屏、
+            // 采不到正确背景（见 secondary_mini_player.dart 的同类说明）。
+            opacity: AlwaysStoppedAnimation<double>(opacity),
+            child: fab,
+          ),
+        ),
+      );
+    }
+
+    return <Widget>[
+      button(
+        tabId: selected >= 0 && selected < tabIds.length
+            ? tabIds[selected]
+            : 'default',
+        // 左钮的动作已不是「切到当前页」（本来就停在当前页），而是把导航栏还原，
+        // 语义标签按动作给（图标仍表明它是当前页）。
+        tooltip: '还原导航栏',
+        isCurrent: true,
+        index: selected,
+        alignLeft: true,
+      ),
+      // 「我的」tab 恒不可移除（见 TabConfigProvider），取不到只可能发生在
+      // 单测裸挂 Scaffold（没有 Provider）的场景，此时宁可不画。
+      if (tabIds.contains('user'))
+        button(
+          tabId: 'user',
+          tooltip: '我的',
+          isCurrent: false,
+          index: tabIds.indexOf('user'),
+          alignLeft: false,
+        ),
+    ];
+  }
+
+  /// 下沉行圆钮的点击入口：转发选择；左钮额外把导航栏**还原**。
+  ///
+  /// [restoreChrome] 为真（左 = 当前页）时，先把滚动收起进度平滑送回 0
+  /// （[_settleScrollCollapse] 的 `forceTarget: 0`）：Dock 回场、胶囊上抬回
+  /// Dock 上方、左右内收放开、圆钮淡出，走的是与上划**同一条逐帧通道**的倒放，
+  /// 所以「点一下左钮」读起来就是「把上划那一下倒回去」。
+  ///
+  /// 不走 [_handleDestinationSelected] —— 那条路要触发 Material 底栏的
+  /// `_CapsuleBounce`（玻璃态下没有那条底栏，key 池按 railDestinations 建，
+  /// 长度对不上会越界）。
+  void _handleSinkButtonTap(int index, {required bool restoreChrome}) {
+    if (index < 0 || index >= widget.destinations.length) return;
+    AppHaptics.tick(HapticCategory.navigation);
+    if (restoreChrome) _settleScrollCollapse(forceTarget: 0.0);
+    widget.onDestinationSelected(index);
   }
 
   /// 当前可见 tab 的 id 列表（与 `widget.destinations` 同序）。

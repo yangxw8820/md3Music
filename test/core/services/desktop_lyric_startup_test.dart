@@ -3,9 +3,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
+// ignore: depend_on_referenced_packages
+import 'package:fake_async/fake_async.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:md3music/main.dart';
 import 'package:md3music/core/services/desktop_lyric_service.dart';
+import 'package:md3music/core/services/media_notification_service.dart';
 import 'package:md3music/data/models/song.dart';
 import 'package:md3music/providers/player_provider.dart';
 import 'package:md3music/providers/kugou_provider.dart';
@@ -65,7 +68,21 @@ const _lyric = KugouLyric(content: '[00:00.00]第一句\n[00:20.00]第二句');
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  for (final scenario in ['reopen', 'switchPending', 'progress']) {
+
+  // 单例构造时的 5s/30s 原生状态巡检 Timer 不属于具体用例；放进 fake zone，
+  // 避免 widget 测试结束时被 !timersPending 误判为未清理。
+  setUpAll(() {
+    fakeAsync((_) {
+      DesktopLyricService.instance.cancelNativeSyncProbeForTesting();
+    });
+  });
+
+  for (final scenario in [
+    'reopen',
+    'switchPending',
+    'progress',
+    'doubleLineTranslation',
+  ]) {
     testWidgets('桌面歌词启动回归 $scenario', (tester) async {
       SharedPreferences.setMockInitialValues({});
       final calls = <MethodCall>[];
@@ -132,6 +149,59 @@ void main() {
           await tester.pump();
           expect(calls.where((c) => c.method == 'updateLyric' &&
               c.arguments['lyric'] == '旧曲'), isEmpty);
+        } else if (scenario == 'doubleLineTranslation') {
+          const translatedLyric = KugouLyric(
+            content: '[00:00.00]原文一\n[00:20.00]原文二',
+            translatedContent: '[00:00.00]翻译一\n[00:20.00]翻译二',
+          );
+          kugou.requests[scenario]!.complete(
+            const LyricLookupResult.found(translatedLyric),
+          );
+          await tester.pump();
+          await tester.pump();
+
+          await service.setDoubleLine(true);
+          await tester.pump();
+          final translatedPush = calls.lastWhere(
+            (c) =>
+                c.method == 'updateLyric' &&
+                c.arguments['lyric'] == '原文一',
+          );
+          expect(translatedPush.arguments['nextLyric'], '翻译一');
+
+          // 原生浮窗内切换行式走配置回传，也必须立即重推。
+          final previousConfigCallback =
+              MediaNotificationService.onConfigChanged;
+          service.registerNativeCallbacks();
+          addTearDown(() {
+            MediaNotificationService.onConfigChanged = previousConfigCallback;
+          });
+          calls.clear();
+          MediaNotificationService.onConfigChanged?.call({
+            'doubleLine': false,
+          });
+          await tester.pump();
+          final singleLinePush = calls.lastWhere(
+            (c) =>
+                c.method == 'updateLyric' &&
+                c.arguments['lyric'] == '原文一',
+          );
+          expect(singleLinePush.arguments['nextLyric'], '');
+
+          const untranslatedLyric = KugouLyric(
+            content: '[00:00.00]第一句\n[00:20.00]第二句',
+          );
+          kugou.progress[scenario]?.call(untranslatedLyric);
+          await tester.pump();
+          await tester.pump();
+          await service.setDoubleLine(true);
+          await tester.pump();
+          final fallbackPush = calls.lastWhere(
+            (c) =>
+                c.method == 'updateLyric' &&
+                c.arguments['lyric'] == '第一句',
+          );
+          expect(fallbackPush.arguments['nextLyric'], '第二句');
         } else if (scenario == 'progress') {
           calls.clear();
           kugou.progress[scenario]?.call(_lyric);

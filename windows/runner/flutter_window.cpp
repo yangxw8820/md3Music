@@ -13,15 +13,17 @@
 #include <dwmapi.h>
 #include <shellapi.h>
 #include <windowsx.h>
+#include <winrt/Windows.Data.Xml.Dom.h>
+#include <winrt/Windows.UI.Notifications.h>
 
 #include "flutter/generated_plugin_registrant.h"
 #include "audio_input_devices.h"
-#include "desktop_toast.h"
 #include "caption_snap.h"
 #include "resource.h"
 #include "window_corner.h"
 #include "window_placement.h"
 #include "native_startup_probe.h"
+#include "video_hardware_decoder.h"
 
 namespace {
 using Arguments = flutter::EncodableMap;
@@ -34,6 +36,61 @@ const UINT kTaskbarCreatedMessage = RegisterWindowMessageW(L"TaskbarCreated");
 // DWMWA_TRANSITIONS_TO_DISABLED（DWM 过渡动画开关）：老版本 Windows SDK 的
 // dwmapi.h 未声明该枚举，按文档取值 3 直接使用，行为一致。
 constexpr DWORD kDwmTransitionsAttribute = 3;
+
+/// XML 属性转义（title/body 含外部 AI 传入的工具名与结果文本，防 XML 注入）。
+std::wstring EscapeXmlText(const std::wstring& text) {
+  std::wstring out;
+  out.reserve(text.size());
+  for (const wchar_t c : text) {
+    switch (c) {
+      case L'<':
+        out += L"&lt;";
+        break;
+      case L'>':
+        out += L"&gt;";
+        break;
+      case L'&':
+        out += L"&amp;";
+        break;
+      case L'"':
+        out += L"&quot;";
+        break;
+      case L'\'':
+        out += L"&apos;";
+        break;
+      default:
+        out += c;
+    }
+  }
+  return out;
+}
+
+/// MCP 调用结果系统通知（Windows 操作中心 Toast）。
+///
+/// 依赖 main.cpp 的 SetCurrentProcessExplicitAppUserModelID +
+/// EnsureStartMenuAumidShortcut（解包 exe 的 Toast 应用身份）；任一缺失时
+/// Show() 失败——静默忽略，通知能力绝不影响 MCP 服务本身（口径同 media_controls）。
+/// 平台线程已 CoInitializeEx(STA)，无需再 init_apartment。
+void ShowMcpToast(const std::wstring& title, const std::wstring& body) {
+  try {
+    winrt::Windows::Data::Xml::Dom::XmlDocument doc;
+    const std::wstring xml =
+        std::wstring(L"<toast><visual><binding template=\"ToastText02\">")
+            .append(L"<text id=\"1\">")
+            .append(EscapeXmlText(title))
+            .append(L"</text><text id=\"2\">")
+            .append(EscapeXmlText(body))
+            .append(L"</text></binding></visual></toast>");
+    doc.LoadXml(winrt::hstring(xml));
+    const auto notifier =
+        winrt::Windows::UI::Notifications::ToastNotificationManager::
+            CreateToastNotifier();
+    winrt::Windows::UI::Notifications::ToastNotification toast(doc);
+    notifier.Show(toast);
+  } catch (...) {
+    // Toast 失败（身份缺失/通知服务不可用）静默降级。
+  }
+}
 
 /// 开/关本窗口的 DWM 过渡动画（最小化/还原/最大化等 show-state 变化时播的
 /// 那段）。全屏形态切换的瞬间必须关掉，否则旧窗口纹理的缩放动画会叠在
@@ -589,9 +646,22 @@ bool FlutterWindow::OnCreate() {
         } else if (method == "isFullscreen") {
           result->Success(flutter::EncodableValue(fullscreen_));
           return;
+        } else if (method == "queryHardwareVideoDecoders") {
+          // 视频壁纸门禁：问系统要「本机真正具备硬解的编码清单」。
+          // 返回 "avc1,hvc1|av01" 形式（'|' 前为支持，后为不支持）。
+          const std::string codecs = StringArg(args, "codecs");
+          result->Success(flutter::EncodableValue(
+              md3::QueryHardwareVideoDecoders(codecs)));
+          return;
         } else if (method == "closeWindow") {
           // 复用 WM_CLOSE：托盘可用时隐藏，不绕过既有退出/托盘逻辑。
           PostMessageW(GetHandle(), WM_CLOSE, 0, 0);
+        } else if (method == "setCloseBehavior") {
+          // 「窗口关闭行为」二选一（设置页下发）：toTray=true 缩到托盘，
+          // false 时 WM_CLOSE 走 requestQuit 握手真退出。
+          close_to_tray_ = BoolArg(args, "toTray", true);
+          result->Success(flutter::EncodableValue(true));
+          return;
         } else if (method == "startDrag") {
           // 全屏下没有可拖的标题栏；此时发 HTCAPTION 会让窗口离开全屏矩形。
           if (!fullscreen_) {
@@ -810,27 +880,6 @@ bool FlutterWindow::OnCreate() {
                                     action,
                                     std::make_unique<flutter::EncodableValue>());
                               });
-  message_channel_ =
-      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
-          flutter_controller_->engine()->messenger(),
-          "md3music/desktop_message",
-          &flutter::StandardMethodCodec::GetInstance());
-  message_channel_->SetMethodCallHandler(
-      [this](const flutter::MethodCall<flutter::EncodableValue>& call,
-         std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
-             result) {
-        // fluttertoast 在 Windows 无实现；用非模态短暂提示代替阻塞消息框。
-        const auto* args = call.arguments()
-                               ? std::get_if<Arguments>(call.arguments())
-                               : nullptr;
-        if (call.method_name() == "show") {
-          const std::wstring message = Wide(StringArg(args, "message"));
-          ShowDesktopToast(GetHandle(), message, BoolArg(args, "long", false));
-          result->Success(flutter::EncodableValue(true));
-          return;
-        }
-        result->NotImplemented();
-      });
   // 音乐频谱：Windows 端用 WASAPI 环回采集真实输出（进程环回优先，设备环回
   // 兜底），复用 Android 的通道名与 onFft 协议（40 段归一化幅值），
   // Dart 侧 SpectrumService 只按能力分支，不区分具体平台实现。
@@ -964,6 +1013,36 @@ bool FlutterWindow::OnCreate() {
         }
         result->NotImplemented();
       });
+  // MCP 调用结果系统通知（操作中心 Toast）：areEnabled / requestPermission 在
+  // Windows 恒 true；post 投递 Toast。失败静默（ShowMcpToast 内部已 catch）。
+  notify_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(),
+          "md3music/mcp_notify",
+          &flutter::StandardMethodCodec::GetInstance());
+  notify_channel_->SetMethodCallHandler(
+      [](const flutter::MethodCall<flutter::EncodableValue>& call,
+         std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+             result) {
+        const std::string& method = call.method_name();
+        if (method == "areEnabled" || method == "requestPermission") {
+          result->Success(flutter::EncodableValue(true));
+          return;
+        }
+        if (method == "post") {
+          const auto* args =
+              call.arguments()
+                  ? std::get_if<flutter::EncodableMap>(call.arguments())
+                  : nullptr;
+          if (args != nullptr) {
+            ShowMcpToast(Wide(StringArg(args, "title")),
+                        Wide(StringArg(args, "body")));
+          }
+          result->Success(flutter::EncodableValue(true));
+          return;
+        }
+        result->NotImplemented();
+      });
   // 采集线程不直接发平台通道消息（`flutter_messenger.h` 要求非平台线程的
   // 调用自己加锁，而 MethodChannel 封装没有暴露锁）；也不用
   // `FlutterEngine::PostPlatformThreadTask`——本引擎版本实测在平台线程执行
@@ -1037,7 +1116,6 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
-  CloseDesktopToast();
   // 先摘掉子窗口命中钩子，避免引擎销毁视图后仍回调到本对象。
   if (child_view_ != nullptr) {
     RemoveWindowSubclass(child_view_, &FlutterWindow::ChildHitTestProc,
@@ -1068,7 +1146,6 @@ void FlutterWindow::OnDestroy() {
   system_audio_channel_.reset();
   audio_input_channel_.reset();
   lyric_channel_.reset();
-  message_channel_.reset();
   tray_channel_.reset();
   startup_channel_.reset();
   if (flutter_controller_) {
@@ -1094,6 +1171,21 @@ void FlutterWindow::HandleSpectrumFrame() {
   }
   spectrum_channel_->InvokeMethod(
       "onFft", std::make_unique<flutter::EncodableValue>(payload));
+}
+
+void FlutterWindow::NotifyWindowVisibility() {
+  if (!tray_channel_) return;
+  const HWND hwnd = GetHandle();
+  if (hwnd == nullptr) return;
+  // 最小化（IsIconic）与隐藏（托盘收起）都算「不可见」。
+  const bool visible = IsWindowVisible(hwnd) != 0 && !IsIconic(hwnd);
+  if (visible == window_visible_reported_) return;
+  window_visible_reported_ = visible;
+  tray_channel_->InvokeMethod(
+      "onWindowVisibility",
+      std::make_unique<flutter::EncodableValue>(
+          flutter::EncodableMap{{flutter::EncodableValue("visible"),
+                                 flutter::EncodableValue(visible)}}));
 }
 
 LRESULT
@@ -1256,11 +1348,27 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       last_maximized_ = maximized_now;
       ApplyWindowCornerPreference();
     }
+    // 最小化 / 还原：上报窗口可见性，让 Dart 侧释放 / 重建视频壁纸。
+    // 视频壁纸的帧循环是 vblank 驱动的，窗口不可见时**不会自己停**，
+    // 最小化挂机会让软解线程把半个 CPU 空转掉（2026-12-15 实测 489%）。
+    NotifyWindowVisibility();
+  }
+  if (message == WM_SHOWWINDOW) {
+    // 「关闭时缩到托盘」走的是 SW_HIDE，只发 WM_SHOWWINDOW 不发 WM_SIZE。
+    NotifyWindowVisibility();
   }
   if (message == WM_CLOSE) {
     SaveWindowPlacement();
-    if (EnsureTrayIcon()) {
+    if (EnsureTrayIcon() && close_to_tray_) {
+      // 「缩到状态栏」档（默认）：隐藏窗口、进程常驻，与升级前行为一致。
       ShowWindow(hwnd, SW_HIDE);
+    } else if (tray_channel_) {
+      // 「直接退出」档或托盘不可用：复用托盘菜单「退出」同一握手
+      // （requestQuit → Dart 停播放落盘/停本地服务 → finishExit 真退进程），
+      // 不裸 Destroy，避免丢播放游标与本地服务残留。
+      tray_channel_->InvokeMethod(
+          "requestQuit",
+          std::make_unique<flutter::EncodableValue>());
     } else {
       SetQuitOnClose(true);
       Destroy();

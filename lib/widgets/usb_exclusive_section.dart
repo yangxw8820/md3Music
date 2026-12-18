@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../core/a11y/a11y_slider.dart';
 
 import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
 import 'package:flutter/services.dart';
@@ -621,7 +622,8 @@ class _UsbExclusiveSectionState extends State<UsbExclusiveSection> {
                           UsbAudioService.instance.setUsbVolume(v * 100);
                         },
                       )
-                    : M3ESlider(
+                    : A11ySlider(
+                      semanticLabel: 'USB 独占音量',
                         value: _usbVolume,
                         // 不传 divisions = 无级调节（无节点）
                         decoration: const M3ESliderDecoration(

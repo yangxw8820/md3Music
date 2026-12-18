@@ -22,6 +22,8 @@ import '../../../core/build_flags.dart';
 import '../layout/duet_layout.dart';
 import '../layout/lyric_layout.dart';
 import '../layout/lyric_preferences.dart';
+import '../layout/lyric_ruby_layout.dart';
+import 'package:md3music/core/utils/lyric_autospace.dart';
 import 'package:md3music/core/utils/lyric_wrap_plan.dart';
 import 'package:md3music/widgets/apple_lyrics/models/aux_text_image.dart';
 import 'package:md3music/widgets/apple_lyrics/models/lyric_line.dart';
@@ -522,6 +524,19 @@ class WordRenderer {
   /// 当前正在演唱的 word 索引（-1 表示还未开始）。
   int _currentWordIdx = -1;
 
+  /// P2-2：逐字音译是否按行时长**均摊**（UGC KRC 字时间提前跑完时为 true）。
+  ///
+  /// 字时间覆盖远小于行时长时，罗马音进度改为每字等分行时长（见
+  /// [_pronDoneRatio]），避免扫光快于真实演唱；正常数据 false、按字时间原样。
+  bool _pronEvenSpread = false;
+
+  /// P2-2：逐字音译进度的**指数平滑值**（与主文本 alpha 同款收敛速度）。
+  ///
+  /// 主文本的亮暗过渡是跨字宽的软渐变 + 指数平滑，罗马音带此前是硬阶跃
+  /// → 视觉上罗马音总比主文本「先亮完」（真机「罗马逐字快于歌词」）。
+  /// tick 里按 attack/release 同款 decay 收敛，两条轨道同步。
+  List<double> _pronSmoothed = const <double>[];
+
   /// 当前 word 内进度（0.0-1.0）。
   double _intraWordProgress = 0.0;
 
@@ -547,6 +562,17 @@ class WordRenderer {
   /// 在 [_ensureBound] 时一次性计算，避免每帧 O(n²) 循环累加。
   List<double> _wordStartXs = const <double>[];
 
+  /// 每个 word **之后**是否插入自动间距（P2-3，KRC 逐字行）。
+  ///
+  /// 与 [_wordStartXs] 同一时机（[_ensureBound]）计算：判定
+  /// `word[i].text` 末尾与 `word[i+1].text` 开头的脚本切换。
+  /// 间距**不绘制任何字形**（全角空格本就不需要画），只参与 [_wordStartXs]
+  /// 的累加 —— 因此扫光 / 辉光 / 字形图 / 命中测试等所有消费方自动一致。
+  List<bool> _wordGapAfter = const <bool>[];
+
+  /// 自动间距的实测像素宽度（[_ensureBound] 时按当前样式测一次）。
+  double _wordGapPx = 0;
+
   // ============== sweep（扫光）模型状态 ==============
 
   /// 每个 word 的行内墨迹区间（行内累计 x 坐标，已排除字间空白）。
@@ -565,6 +591,10 @@ class WordRenderer {
   ///
   /// classic 模式 / 非当前行 / 墨迹为空时保持 0（不参与绘制）。
   double _sweepFront = 0;
+
+  /// 最近一次 [tick] 的演唱时刻（ms）。供 [paintLine] 里的 sweep 时间采样用
+  /// （paintLine 本身不带时间参数）。
+  int _lastTickTimeMs = 0;
 
   // ============== 状态查询 ==============
 
@@ -807,6 +837,12 @@ class WordRenderer {
   /// 设置强调辉光效果计算器。
   set emphasizeEffect(EmphasizeEffect? effect) => _emphasizeEffect = effect;
 
+  /// P3-4：系统「减弱动态效果」。为 true 时跳过强调辉光（装饰性动效）。
+  ///
+  /// 由 `AppleLyricsView` 在 [didChangeDependencies] 读取后统一下发；
+  /// **不影响**逐字扫光与行切换。
+  bool reduceMotion = false;
+
   /// 辉光触发阈值（ms）：500=快歌，1000=慢歌。
   ///
   /// 由歌曲 BPM / KRC 歌词字长推断（见 EmphasizeEffect.resolveThresholdMs），
@@ -834,6 +870,13 @@ class WordRenderer {
   /// LineRenderer 共用 [LyricLayout] 的翻转几何、跨渲染器切换时行为一致。
   bool translationExiting = false;
 
+  /// 逐字音译带展开进度（0→1）。由 AppleLyricsView 注入（当前行）。
+  ///
+  /// 音译带高度不进静态几何、只在当前行动画展开；progress=0 时带不画、
+  /// 高度为 0，progress=1 时到正常带位。未注入时默认 1（直调 paintLine
+  /// 的测试路径仍画带，与历史一致）。
+  double pronProgress = 1.0;
+
   // ============== 动画推进 ==============
 
   /// 推进动画。
@@ -852,6 +895,7 @@ class WordRenderer {
   ///   所有 word 统一 target=dark / Y=0 / emphasis=idle
   /// - early-exit 已收敛字：90% 的字已收敛，跳过乘法运算
   void tick(double dt, int currentTimeMs, {bool isPlaying = true}) {
+    _lastTickTimeMs = currentTimeMs;
     if (dt <= 0) return;
     // === 行内滚动推进（240ms smoothstep tween，端点可跟随）===
     // 目标由 paintLine 每帧按当前演唱字位置刷新；用户拖动歌词期间冻结。
@@ -981,9 +1025,11 @@ class WordRenderer {
     // 行级辉光判定（循环外计算一次）：
     // _isMetadataLine 在 _ensureBound 时缓存（行切换时才更新）；
     // _isActive / useGlowEffect / _emphasizeEffect 运行时可变，每帧检查。
+    // P3-4：reduceMotion 下关闭强调辉光（装饰性动效）。
     final bool skipLineEmphasis =
         _emphasizeEffect == null ||
         !LyricPreferences.instance.useGlowEffect ||
+        reduceMotion ||
         _isMetadataLine;
 
     bool anyChanged = false;
@@ -1050,6 +1096,31 @@ class WordRenderer {
         }
         _wordAlphas[i] = next;
         anyChanged = true;
+      }
+
+      // === P2-2：逐字音译进度平滑（与主文本 alpha 同款 attack/release 收敛）===
+      // 主文本亮暗是软渐变+指数平滑，罗马音带硬阶跃会「先亮完」显得快；
+      // 这里用完全相同的 decay 收敛，两条轨道同步。
+      if (i < _pronSmoothed.length) {
+        final double pTarget = _pronTarget(
+          i,
+          currentWordIdx: currentWordIdx,
+          intraWordProgress: intraWordProgress,
+        );
+        final double pCurrent = _pronSmoothed[i];
+        if ((pCurrent - pTarget).abs() < LyricLayout.alphaEpsilon) {
+          if (pCurrent != pTarget) _pronSmoothed[i] = pTarget;
+        } else {
+          final double pDecay = pTarget >= pCurrent
+              ? alphaAttackDecay
+              : alphaReleaseDecay;
+          double pNext = pCurrent + (pTarget - pCurrent) * pDecay;
+          if ((pNext - pTarget).abs() < LyricLayout.alphaEpsilon) {
+            pNext = pTarget;
+          }
+          _pronSmoothed[i] = pNext;
+          anyChanged = true;
+        }
       }
 
       // === Y 偏移动画（上浮特效）===
@@ -1353,7 +1424,60 @@ class WordRenderer {
     );
 
     double dx = 0; // 相对 baseX 的水平偏移
-    double currentY = offset.dy; // 当前视觉行的 y 坐标
+    // P2-1：逐视觉行的注音带。无注音时两个数组全 0 / 空，下方全部退化为原行为。
+    final List<double> rubyBands = LyricRubyLayout.bandsPerRow(
+      words: line.words,
+      rowStarts: plan.rowStarts,
+      rowCount: plan.rowCount,
+      mainFontSize: fontSize,
+    );
+    final bool hasRubyBand = rubyBands.any((double b) => b > 0);
+    // P2-2：逐视觉行的音译带（正文下方）。无逐字音译时全 0、零开销。
+    // **不读 showTranslation 做立即短路**（与翻译副行同口径）：关闭开关时
+    // 视图把目标进度置 0、进度动画衰减——若在此短路，关闭瞬间带直接消失
+    // 无动画（真机反馈）。只认展开进度。
+    // 音译带是否参与绘制：进度>0 才画（随收起/展开淡入淡出）。
+    final bool hasPronBand =
+        LyricRubyLayout.lineHasPronunciation(line) &&
+        pronProgress > 0.001;
+    // 音译带为续行**额外预留**的高度（溢出量）：带锚在正文 em 盒底、优先住在
+    // 本行行盒的尾随留白里，默认行距下 ≈ 0，续行不再被推开（真机「开启逐字
+    // 罗马音后行距偏大」）。罗马音过长时按可用宽度断成多条带行，需要预留的
+    // 高度随之增长（度量与绘制同源）。
+    //
+    // 关键：让位几何只看「本行是否有音译」，不看 progress 门控——否则展开
+    // 首帧 progress 刚过 0.001 时 pronAdvances 从空跳成完整高度，续行被瞬间
+    // 推开（真机「自动换行后展开行高突变」）。让位量乘 pronProgress 平滑缩放，
+    // 与退场行 LineRenderer 完全同口径。
+    final bool lineHasPron = LyricRubyLayout.lineHasPronunciation(line);
+    final double mainLineHeightPx = fontSize * LyricLayout.lineHeight;
+    final List<double> pronAdvances = lineHasPron
+        ? LyricRubyLayout.wrappedPronunciationAdvancesPerRow(
+            words: line.words,
+            rowStarts: plan.rowStarts,
+            rowCount: plan.rowCount,
+            mainFontSize: fontSize,
+            mainLineHeight: mainLineHeightPx,
+            availableWidth: maxWidth,
+          )
+        : const <double>[];
+    final List<double> rubyBodyTops =
+        (hasRubyBand || lineHasPron)
+            ? LyricRubyLayout.rowBodyTops(
+                mainLineHeight: mainLineHeightPx,
+                wrapLineHeight:
+                    mainLineHeightPx * LyricLayout.wrapLineHeightFactor,
+                bands: rubyBands,
+                pronBands: pronAdvances.isEmpty
+                    ? const <double>[]
+                    : pronAdvances
+                        .map((double a) => a * pronProgress)
+                        .toList(),
+              )
+            : const <double>[];
+    // 第一个换行行的盒顶（含第 0 行注音带）
+    final double firstWrapDx = rubyBands.isNotEmpty ? rubyBands[0] : 0;
+    double currentY = offset.dy + firstWrapDx; // 当前视觉行的正文 y 坐标
     final double dark = _unplayedTextAlpha;
     final double bright = dynamicBrightAlpha;
     // 主行行高 = 主行高（完整行盒）；换行行盒模型与 measureLineHeight 一致：
@@ -1429,8 +1553,20 @@ class WordRenderer {
     final double sweepLineFeather = sweepMode
         ? _sweepFeatherForWord(_currentWordIdx, fontSize, lineHeight)
         : 0;
+    // P3-1：有词时间时按**真实演唱时间**采样（gap 保持：字间空白期间前端停在
+    // 上一字末尾等，不再瞬移到下一字）；无时间信息时退回原相位域采样。
+    final int lineStartForSweep =
+        _boundLine?.words.isNotEmpty == true
+            ? _boundLine!.words.first.startTime
+            : 0;
     _sweepFront = sweepMode
-        ? _sweepPath!.frontX(_sweepPhase(), feather: sweepLineFeather)
+        ? (_sweepPath!.hasTiming
+            ? _sweepPath!.frontXByTime(
+                _lastTickTimeMs,
+                lineStartMs: lineStartForSweep,
+                feather: sweepLineFeather,
+              )
+            : _sweepPath!.frontX(_sweepPhase(), feather: sweepLineFeather))
         : 0;
 
     // === 「渐变赋色」光前沿与过曝曲线参数 ===
@@ -1484,12 +1620,22 @@ class WordRenderer {
       // 走到计划标记的行起点才换行（断点由 LyricWrapPlanner 决定）
       if (i == nextRowStart) {
         dx = 0;
-        // 第一个换行行从主行底部（offset.dy + mainLineHeight）开始，
-        // 后续换行行之间 0.8x 行高（与 lineHeightForRows 一致，避免行盒重叠）
-        currentY = visualLineIndex == 0
-            ? offset.dy + mainLineHeight
-            : currentY + wrapLineHeight;
-        visualLineIndex++;
+        // 每个视觉行的正文顶 = 该行盒顶 + 本行注音带（无注音时即盒顶）。
+        // 行盒模型与 LyricRubyLayout.rowBodyTops 严格同式，测量与绘制不岔开。
+        //
+        // **查表下标必须是「正在进入的那一行」**：`visualLineIndex` 此刻还是
+        // 上一行的序号，故先推进到目标行再查 `rubyBodyTops`。
+        // 历史缺陷：用推进**前**的下标查表，第 1 个视觉行取到了
+        // `rubyBodyTops[0]`（= 第 0 行的位置），于是换行后的正文与注音被画回
+        // 上一行的 y 上 —— 这正是「含注音的歌词一换行就重叠」的根因
+        // （无注音时 `rubyBodyTops` 为空、走 fallback 分支，所以只有 ruby 歌中招）。
+        final int enteredRow = visualLineIndex + 1;
+        visualLineIndex = enteredRow;
+        currentY = enteredRow < rubyBodyTops.length
+            ? offset.dy + rubyBodyTops[enteredRow]
+            : (enteredRow == 1
+                ? offset.dy + firstWrapDx + mainLineHeight
+                : currentY + wrapLineHeight);
         if (visualLineIndex < visualLineWidths.length) {
           baseX = _alignX(
             alignment,
@@ -1510,6 +1656,77 @@ class WordRenderer {
 
       final double wordX = baseX + dx;
       final double wordY = currentY + yOffset;
+
+      // P2-1：当前视觉行的注音带。只在该视觉行的首个字处画一次，
+      // 落点由本行逐字列宽累加得出（与下面逐字绘制同源口径）。
+      if (hasRubyBand &&
+          visualLineIndex < plan.rowStarts.length &&
+          plan.rowStarts[visualLineIndex] == i) {
+        // 注音逐字效果与主行同款：当前演唱行继承主行的光前沿（sweep 取
+        // 扫光前端、classic 取 maskX 过渡中心）。
+        // **整行坐标必须换算成该行内坐标**：主行正文按 wordStartX 逐字
+        // 抵消整行坐标（_paintSweepWord 的 sweepRowOffset），注音同理——
+        // 否则换行行的注音拿到整行坐标，会跟随第一行进度整体提亮（真机
+        // 「ruby 换行后已播进度异常」的根因）。前沿未到该行时差值为负，
+        // 整行注音保持暗态。
+        final double? frontAbs =
+            sweepMode ? _sweepFront : (useGradient ? _maskX : null);
+        final int rubyRowStartWord = visualLineIndex < plan.rowStarts.length
+            ? plan.rowStarts[visualLineIndex]
+            : 0;
+        final double rowStartAbs = rubyRowStartWord < _wordStartXs.length
+            ? _wordStartXs[rubyRowStartWord]
+            : 0;
+        final double? rubyFrontRow =
+            frontAbs == null ? null : frontAbs - rowStartAbs;
+        final double rubyFeather = sweepMode
+            ? _sweepFeatherForWord(_currentWordIdx, fontSize, rowHeight)
+            : (useGradient ? transitionSpan : 0);
+        _paintRubyBandRow(
+          canvas,
+          line: line,
+          plan: plan,
+          rowIndex: visualLineIndex,
+          baseX: baseX,
+          rowBodyTop: currentY,
+          fontSize: fontSize,
+          textRed: textRed,
+          textGreen: textGreen,
+          textBlue: textBlue,
+          alpha: dark,
+          bright: bright,
+          frontRow: rubyFrontRow,
+          feather: rubyFeather,
+          mainLineHeight: rowHeight * fontSize,
+        );
+      }
+      // P2-2：逐字音译（正文下方第二条轨道）。同样只在该视觉行首字处画。
+      if (hasPronBand &&
+          visualLineIndex < plan.rowStarts.length &&
+          plan.rowStarts[visualLineIndex] == i) {
+        // 该视觉行的行盒高（主行完整、换行行 0.8x）由函数内按 rowIndex 判；
+        // 传正文顶（行盒顶），带顶 = 正文 em 盒底 + 间隙。
+        _paintPronunciationRow(
+          canvas,
+          line: line,
+          plan: plan,
+          rowIndex: visualLineIndex,
+          baseX: baseX,
+          rowTop: currentY,
+          rowHeightFactor: rowHeight,
+          fontSize: fontSize,
+          maxBandWidth: maxWidth,
+          bandProgress: pronProgress,
+          alignment: alignment,
+          offsetDx: offset.dx,
+          viewportWidth: viewportWidth,
+          textRed: textRed,
+          textGreen: textGreen,
+          textBlue: textBlue,
+          bright: bright,
+          dark: dark,
+        );
+      }
 
       // Windows：按需渲染整词字形图（图未就绪时下方绘制自动退回文本路径）
       _requestWordGlyph(i, rowHeight);
@@ -1768,9 +1985,10 @@ class WordRenderer {
         LyricPreferences.instance.displayMode == LyricDisplayMode.roma
         ? line.roma
         : line.translation;
-    final double transAlpha =
-        LyricLayout.playedOpacity *
-        LyricLayout.translationOpacity *
+    final double transAlpha = LyricLayout.auxAlphaFor(
+          isPlayed: true, // WordRenderer 只服务当前行（已播）
+          mainAlpha: LyricLayout.playedOpacity,
+        ) *
         translationFade;
     if (transAlpha > 0.001 && auxText != null && auxText.isNotEmpty) {
       final transFontSize = LyricLayout.translationFontSize(fontSize);
@@ -1808,6 +2026,8 @@ class WordRenderer {
             LyricLayout.auxStyle(fontSize),
             maxWidth,
             balanced: balanced,
+            // 与 LyricLayout.measureAuxRows 同源（否则预留槽位与绘制行数不一致）
+            autoSpace: LyricPreferences.instance.autoSpace,
           );
       // 图像路径不消费段落（宽高/对齐全取自图像），跳过逐帧重排。
       // 文本路径同样只在输入变化时重排：稳态（expand=1、无翻转）下
@@ -1853,9 +2073,33 @@ class WordRenderer {
       }
       final int subRows = resolvedAuxPlan.rowCount;
       final double subH = LyricLayout.auxSubHeight(fontSize, subRows);
+      // P2-2：有逐字音译时，副行（翻译）必须落在音译带下方，否则会压住音译。
+      // 音译带主体已住进正文行盒的空白里，只有**伸出量**会越过行盒底，故副行
+      // 只让出伸出量（末视觉行口径，按展开进度缩放）；带装进行盒时副行贴回
+      // 主行底，不再被整条带高推下去。
+      final double pronBandBelow = hasPronBand
+          ? LyricRubyLayout.pronunciationProtrusion(
+              mainFontSize: fontSize,
+              rowHeight: fontSize *
+                  (plan.rowCount > 1
+                      ? LyricLayout.lineHeight * LyricLayout.wrapLineHeightFactor
+                      : LyricLayout.lineHeight),
+              bandRows: LyricRubyLayout.wrapPronunciationWords(
+                rowWords: rubyWordsForRow(
+                  words: line.words,
+                  rowStarts: plan.rowStarts,
+                  rowIndex: plan.rowCount - 1,
+                ),
+                mainFontSize: fontSize,
+                availableWidth: maxWidth,
+              ).length,
+            ) *
+            pronProgress
+          : 0;
       final double transY =
           currentY +
           lastRowHeight +
+          pronBandBelow +
           transFontSize * 0.3 +
           subH * (translationExpand - 1.0);
       // 翻译副行对齐跟随原文，按副行自身宽度计算 x
@@ -1964,6 +2208,280 @@ class WordRenderer {
     if (transformed) canvas.restore();
   }
 
+  // ============== P2-1 Ruby 注音 ==============
+
+  /// 注音绘制器（跨帧复用；行绑定切换时 clear）。
+  final RubyBandPainter _rubyBandPainter = RubyBandPainter();
+
+  // ============== P2-2 逐字音译（第二条扫光轨道）==============
+
+  /// 音译绘制器缓存（键 = 文本 + 字号 + 颜色），跨帧复用。
+  final RubyBandPainter _pronunciationPainter = RubyBandPainter();
+
+  /// 绘制逐字音译带（正文下方，可自动换行）。
+  ///
+  /// **双轨扫光**的实现要点：音译不走自己的时钟，而是**继承该字的逐字进度**
+  /// ——每个字的读音用与该字相同的 `done` 比例决定亮/暗，于是「正文唱到哪、
+  /// 音译亮到哪」天然同步，不存在两条轨道各自漂移的已知缺陷
+  /// （计划文档 `:678` 提到的「缺词时时间轴错位」在本方案下不存在，
+  /// 因为音译根本没有独立时间轴，它就是正文轨道的镜像）。
+  ///
+  /// **自动换行**：罗马音通常比原文长，单行排布会超出屏幕右缘。按
+  /// [maxBandWidth]（与行高预留同口径）词级贪心断成多条带行，每条独立按
+  /// 对齐方式定位——任何情况下都不越右缘；堆叠的带行向下生长，超出本行
+  /// 行盒尾随留白的那截才计入行高预留
+  /// （[LyricRubyLayout.wrappedPronunciationAdvancesPerRow]）。
+  ///
+  /// [bandProgress] 为当前行展开进度（0→1）：带块随进度从正文 em 盒底"长出"
+  /// （位置与 alpha 同缩放），与行高预留的动画叠加口径一致。
+  ///
+  /// [rowTop] 为该视觉行**行盒顶部** y、[rowHeightFactor] 为该行行高系数
+  /// （主行 `LyricLayout.lineHeight`、换行行再 × 0.8）：带顶从正文 em 盒底
+  /// 起算（`rowTop + (行盒高 + 主字号) / 2`），于是带优先住进行盒自带的
+  /// 尾随留白，默认行距下行距与间奏占位都不再被它撑大。
+  void _paintPronunciationRow(
+    Canvas canvas, {
+    required LyricLine line,
+    required LyricWrapPlan plan,
+    required int rowIndex,
+    required double baseX,
+    required double rowTop,
+    required double rowHeightFactor,
+    required double fontSize,
+    required double maxBandWidth,
+    required double bandProgress,
+    required DuetAlignment alignment,
+    required double offsetDx,
+    required double viewportWidth,
+    required int textRed,
+    required int textGreen,
+    required int textBlue,
+    required double bright,
+    required double dark,
+  }) {
+    final int start = plan.rowStarts[rowIndex];
+    final int end = rowIndex + 1 < plan.rowStarts.length
+        ? plan.rowStarts[rowIndex + 1]
+        : line.words.length;
+    final int limit = end > _wordWidths.length ? _wordWidths.length : end;
+    if (limit <= start) return;
+    final List<LyricWord> rowWords = line.words.sublist(start, limit);
+    bool any = false;
+    for (final LyricWord w in rowWords) {
+      if (w.hasPronunciation) {
+        any = true;
+        break;
+      }
+    }
+    if (!any) return;
+
+    // 换行断段（与行高预留同源）
+    final List<List<LyricWord>> bandLines = LyricRubyLayout.wrapPronunciationWords(
+      rowWords: rowWords,
+      mainFontSize: fontSize,
+      availableWidth: maxBandWidth,
+    );
+    if (bandLines.isEmpty) return;
+
+    final double bandHeight =
+        LyricRubyLayout.pronunciationBandHeight(fontSize, hasPronunciation: true);
+    // 带顶基准 = 正文基线 + 降部余量（见 LyricRubyLayout.pronunciationTopOffset）：
+    // 带因此紧贴正文下缘、落在行盒自带的空白里，而不是吊在行盒底之外。
+    final double rowBoxHeight = fontSize * rowHeightFactor;
+    final double bandAnchorY =
+        rowTop + LyricRubyLayout.pronunciationTopOffset(fontSize, rowBoxHeight);
+    // 行内字 → 全局字下标（扫光进度按全局下标取，与正文同源）
+    final Map<LyricWord, int> globalIdx = <LyricWord, int>{
+      for (int j = 0; j < rowWords.length; j++) rowWords[j]: start + j,
+    };
+    List<double> progressFor(List<LyricWord> seg) => seg
+        .map((LyricWord w) => _pronDoneRatio(globalIdx[w]!))
+        .toList();
+    // 羽化带宽与主歌词同源：取当前演唱字的 sweepFeather（按字宽+时长自适应），
+    // 未开唱时取第一个有效字的，保证「带内线性斜坡」而非硬边界。
+    final int curForFeather = _currentWordIdx >= start && _currentWordIdx < limit
+        ? _currentWordIdx
+        : start;
+    final double pronFeather = _sweepFeatherForWord(
+      curForFeather,
+      fontSize,
+      LyricLayout.lineHeight,
+    );
+    // 每条带行**各自本地扫光**：带行独立居中对齐，前沿只按本行字进度推进。
+    // （历史 bug：曾把「当前带行自己的已完成宽度」先累加再传给 painter，
+    //  与 painter 内部前沿循环双重计数 → 前沿虚增、早早越过行宽命中 done
+    // 分支 → 整条带提前全亮（真机「罗马音整条亮完时中文才唱到行中间」）。
+    // 续行的「全局连续」在独立居中排布下几何上不成立，已移除。）
+    for (int k = 0; k < bandLines.length; k++) {
+      final List<LyricWord> seg = bandLines[k];
+      final List<double> segProgress = progressFor(seg);
+      final List<double> segWidths = seg
+            .map((LyricWord w) => RubyWidthCache.of(
+                  w.pronunciation,
+                  LyricRubyLayout.pronunciationStyle(fontSize),
+                ))
+            .toList();
+      // 每条带行独立对齐（段宽 <= 可用宽度，恒落在左右边距内）
+      final double segWidth = segWidths.fold<double>(0, (s, w) => s + w);
+      final double x = _alignX(
+        alignment,
+        offsetDx,
+        segWidth,
+        viewportWidth,
+      );
+      _pronunciationPainter.paintPronunciation(
+        canvas,
+        rowWords: seg,
+        wordWidths: segWidths,
+        wordProgress: segProgress,
+        baseX: x,
+        bandTop: bandAnchorY + (k * bandHeight) * bandProgress,
+        mainFontSize: fontSize,
+        playedColor: Color.fromRGBO(
+          textRed,
+          textGreen,
+          textBlue,
+          bright * bandProgress,
+        ),
+        unplayedColor: Color.fromRGBO(
+          textRed,
+          textGreen,
+          textBlue,
+          dark * bandProgress,
+        ),
+        bandHeight: bandHeight,
+        feather: pronFeather,
+      );
+    }
+  }
+
+  /// P2-2：逐字音译的完成进度（0~1）——**指数平滑值**。
+  ///
+  /// 主文本的亮暗过渡是跨字宽的软渐变 + 指数平滑（attack/release），
+  /// 罗马音带若用硬阶跃会视觉上「先亮完」、显得快于歌词（真机反馈）。
+  /// 这里返回 [_pronSmoothed]：tick 里按与主文本 alpha 完全同款的收敛速度
+  /// 逼近目标（目标 = 字时间判据或行时长均摊），两条轨道同步收敛。
+  double _pronDoneRatio(int wordIndex) {
+    if (wordIndex < 0 || wordIndex >= _pronSmoothed.length) return 0.0;
+    return _pronSmoothed[wordIndex];
+  }
+
+  /// P2-2：逐字音译的目标进度（未平滑）——供 tick 平滑与诊断使用。
+  double _pronTarget(int i, {required int currentWordIdx, required double intraWordProgress}) {
+    if (!_pronEvenSpread) {
+      if (i < currentWordIdx) return 1.0;
+      if (i > currentWordIdx) return 0.0;
+      return intraWordProgress.clamp(0.0, 1.0);
+    }
+    // 均摊模式（UGC KRC 字时间提前跑完）：每字等分行时长
+    final LyricLine line = _boundLine!;
+    final int n = line.words.length;
+    if (n == 0) return 0.0;
+    final double slot = line.duration / n;
+    final double t = (_lastTickTimeMs - line.startTime)
+        .clamp(0.0, line.duration.toDouble())
+        .toDouble();
+    final double s = i * slot;
+    final double e = (i + 1) * slot;
+    if (t <= s) return 0.0;
+    if (t >= e) return 1.0;
+    return (t - s) / (e - s);
+  }
+
+  /// 绘制当前行某一视觉行的注音带。
+  ///
+  /// 落点按本视觉行的逐字列宽 [_wordWidths] 累加得出 —— 与 `paintLine` 里
+  /// 正文的 `dx += width` 落字完全同源，故注音对准自己的字。
+  ///
+  /// [frontRow] 为主行光前沿的**该行内坐标**（= 整行前沿 − 该行行首整行 x；
+  /// null = 非当前行/未开唱）：非空时走 [RubyBandPainter.paintSweep]，注音
+  /// 逐字亮暗与主行同步；为 null 时走均匀色（[alpha]），与改造前逐像素一致。
+  /// 换行行必须传该行内坐标（整行坐标会让注音跟随第一行进度，真机反馈）。
+  void _paintRubyBandRow(
+    Canvas canvas, {
+    required LyricLine line,
+    required LyricWrapPlan plan,
+    required int rowIndex,
+    required double baseX,
+    required double rowBodyTop,
+    required double fontSize,
+    required int textRed,
+    required int textGreen,
+    required int textBlue,
+    required double alpha,
+    required double bright,
+    required double? frontRow,
+    required double feather,
+    required double mainLineHeight,
+  }) {
+    final List<LyricWord> rowWords = rubyWordsForRow(
+      words: line.words,
+      rowStarts: plan.rowStarts,
+      rowIndex: rowIndex,
+    );
+    if (rowWords.isEmpty) return;
+    final int start = plan.rowStarts[rowIndex];
+    final int end = rowIndex + 1 < plan.rowStarts.length
+        ? plan.rowStarts[rowIndex + 1]
+        : line.words.length;
+    final int limit = end > _wordWidths.length ? _wordWidths.length : end;
+    if (limit - start != rowWords.length) return;
+    // 该视觉行内每个字相对 baseX 的左偏移与列宽。
+    // **口径必须与 paintLine 的落字完全一致**：正文在每行内按
+    // `dx += _wordWidths[k]` 逐字累加，并在该字之后叠加自动间距
+    // （_wordGapAfter / _wordGapPx），故这里用同一套累加 —— 只能用
+    // _wordWidths，不能用 _wordStartXs（后者是整行累计、不因换行重置，
+    // 会让第二个视觉行起的注音整体右偏上一行的宽度）。
+    final List<double> lefts = <double>[];
+    final List<double> widths = <double>[];
+    bool anyRuby = false;
+    double cursorX = 0;
+    for (int k = start; k < limit; k++) {
+      final double w = _wordWidths[k];
+      lefts.add(cursorX);
+      widths.add(w);
+      cursorX += w;
+      // 与 paintLine 同款：该字之后的自动间距把后续字整体右推
+      if (k < _wordGapAfter.length && _wordGapAfter[k]) {
+        cursorX += _wordGapPx;
+      }
+      if (k - start < rowWords.length && rowWords[k - start].hasRuby) {
+        anyRuby = true;
+      }
+    }
+    if (!anyRuby) return;
+    if (frontRow == null) {
+      // 非当前行 / 未开唱：均匀色（主行同路径同样均匀）
+      _rubyBandPainter.paint(
+        canvas,
+        rowWords: rowWords,
+        wordLefts: lefts,
+        wordWidths: widths,
+        baseX: baseX,
+        rowBodyTop: rowBodyTop,
+        mainFontSize: fontSize,
+        mainLineHeight: mainLineHeight,
+        color: Color.fromRGBO(textRed, textGreen, textBlue, alpha.clamp(0.0, 1.0)),
+      );
+      return;
+    }
+    // 当前演唱行：注音逐字扫光，与主行光前沿同步（行内坐标 → canvas 坐标）
+    _rubyBandPainter.paintSweep(
+      canvas,
+      rowWords: rowWords,
+      wordLefts: lefts,
+      wordWidths: widths,
+      baseX: baseX,
+      rowBodyTop: rowBodyTop,
+      mainFontSize: fontSize,
+      mainLineHeight: mainLineHeight,
+      playedColor: Color.fromRGBO(textRed, textGreen, textBlue, bright),
+      unplayedColor: Color.fromRGBO(textRed, textGreen, textBlue, alpha.clamp(0.0, 1.0)),
+      front: baseX + frontRow,
+      feather: feather,
+    );
+  }
+
   /// 该字是否处于强调激活窗口（任一字符状态非 idle）。
   ///
   /// idle 判定基于 [EmphasizeState.idle] 常量（scale=1、无辉光、无位移）。
@@ -1994,7 +2512,9 @@ class WordRenderer {
       if (len > 0) inkBefore += len;
     }
     final double currentInk = _wordInkSpans[idx].end - _wordInkSpans[idx].start;
-    final double total = path.totalInk;
+    // 分母必须与分子同口径（逐段未合并墨迹长）；totalInk 合并重叠区间后
+    // 会偏小，行尾相位可能超过 1 被硬钳，中段比例也略微失真。
+    final double total = path.totalUnmergedInk;
     if (total <= 0) return idx <= 0 ? 0 : 1;
     final double ink =
         inkBefore + (currentInk > 0 ? currentInk * _intraWordProgress : 0);
@@ -3623,6 +4143,8 @@ class WordRenderer {
     for (final painter in _wordPainters) {
       painter?.dispose();
     }
+    // P2-1：注音缓存随之失效（旧行的注音文本/字号/颜色不再匹配）
+    _rubyBandPainter.clear();
     for (final charList in _charPainters) {
       for (final p in charList) {
         p.dispose();
@@ -3662,6 +4184,35 @@ class WordRenderer {
     _wordEmphasisFlags = List<bool>.filled(line.words.length, false);
     // 预计算 word 起始 X 坐标（避免每帧 O(n²) 循环累加）
     _wordStartXs = List<double>.filled(line.words.length, 0);
+    // P2-3：逐字行的自动间距。只影响 _wordStartXs 的累加，不绘制字形。
+    // 关闭时 _wordGapAfter 全 false、_wordGapPx = 0 → 与改造前逐像素一致。
+    final bool autoSpace = LyricPreferences.instance.autoSpace;
+    _wordGapAfter = List<bool>.filled(line.words.length, false);
+    _wordGapPx = 0;
+    if (autoSpace && line.words.length > 1) {
+      for (int i = 0; i + 1 < line.words.length; i++) {
+        _wordGapAfter[i] = needsAutospaceGap(
+          classifyUnitTail(line.words[i].text),
+          classifyUnitHead(line.words[i + 1].text),
+        );
+      }
+      // 全角空格实测宽 × 缩放比（与整行路径 / LyricLayout 同口径）。
+      // 样式必须与下方 word painter 完全一致，否则间距宽与字宽口径不符。
+      final TextPainter gapPainter = TextPainter(
+        text: TextSpan(
+          text: kAutospaceGapChar,
+          style: TextStyle(
+            fontSize: fontSize,
+            height: LyricLayout.lineHeight,
+            fontFamily: LyricLayout.fontFamily,
+            fontWeight: LyricLayout.fontWeight,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      _wordGapPx = gapPainter.width * kAutospaceGapScaleX;
+      gapPainter.dispose();
+    }
     // 预分配 alpha / Y offset / lastSetAlphas 数组
     _wordAlphas = List<double>.filled(line.words.length, dark);
     _wordYOffsets = List<double>.filled(line.words.length, 0);
@@ -3804,6 +4355,11 @@ class WordRenderer {
       }
       _wordStartXs[i] = accumWidth;
       accumWidth += _wordWidths[i];
+      // P2-3：该字之后若需自动间距，把间距计入后续所有字的落点。
+      // 间距本身不绘制（全角空格无字形），只改变累加距离。
+      if (i < _wordGapAfter.length && _wordGapAfter[i]) {
+        accumWidth += _wordGapPx;
+      }
     }
     // 过渡区半宽固定为行内平均字宽（稳定，不随当前字变化，避免字切换闪烁）
     if (_wordWidths.isEmpty) {
@@ -3821,6 +4377,9 @@ class WordRenderer {
     _wordInkSpans = _buildWordInkSpans(line);
     _sweepPath = LyricSweepPath(_wordInkSpans);
     _sweepFront = 0;
+    // P2-2：逐字音译时间合理性校验（UGC KRC 字时间提前跑完时按行均摊）
+    _pronEvenSpread = LyricRubyLayout.pronTimingUnreliable(line);
+    _pronSmoothed = List<double>.filled(line.words.length, 0);
   }
 
   /// 行绑定期构建每个 word 的行内墨迹区间（sweep 模型输入）。
@@ -3859,9 +4418,19 @@ class WordRenderer {
         }
       }
       if (right > left) {
-        spans[i] = LyricInkSpan(startX + left, startX + right);
+        spans[i] = LyricInkSpan(
+          startX + left,
+          startX + right,
+          beginMs: line.words[i].startTime,
+          endMs: line.words[i].startTime + line.words[i].duration,
+        );
       } else {
-        spans[i] = LyricInkSpan(startX, startX + width);
+        spans[i] = LyricInkSpan(
+          startX,
+          startX + width,
+          beginMs: line.words[i].startTime,
+          endMs: line.words[i].startTime + line.words[i].duration,
+        );
       }
     }
     return spans;
@@ -3947,6 +4516,8 @@ class WordRenderer {
     _wordInkSpans = const <LyricInkSpan>[];
     _sweepPath = null;
     _sweepFront = 0;
+    _pronEvenSpread = false;
+    _pronSmoothed = const <double>[];
     // 清理辉光判定缓存
     _wordEmphasisFlags = const <bool>[];
     _isMetadataLine = false;
@@ -4000,6 +4571,8 @@ class WordRenderer {
     // 副行 layout 缓存失效：下一次文本路径必须重新排版。
     _lastAuxPaintPlan = null;
     _lastAuxPaintAlpha = -1;
+    // P2-1：注音绘制器缓存一并释放
+    _rubyBandPainter.clear();
     // v8：复位逐字波浪状态
     _waveAnchorPosMs = const <double>[];
     _waveAdvanceMs = const <double>[];
@@ -4011,5 +4584,4 @@ class WordRenderer {
   void dispose() {
     reset();
     _translationPainter.dispose();
-  }
-}
+  }}

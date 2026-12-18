@@ -396,7 +396,7 @@ class _BarFormHarnessState extends State<_BarFormHarness>
           key: _shellKey,
           visibleTabs: _tabs,
           selectedIndex: _selectedIndex,
-          pageBuilder: (_) => const _LevelOnePage(),
+          pageBuilder: (_, _) => const _LevelOnePage(),
           persistentBarBuilder: (tabId) =>
               PrimaryPagePersistentBar(tabId: tabId),
           onSecondaryRouteChanged: _onSecondaryReport,

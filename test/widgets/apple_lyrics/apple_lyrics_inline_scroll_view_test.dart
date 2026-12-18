@@ -83,6 +83,14 @@ void main() {
         (state.inlineScrollInjectionForTest(idx) as List<dynamic>?)?.cast<double>();
     expect(afterScroll![2], 1);
 
+    // 松手后仍处于自动回弹倒计时窗口：冻结必须延续——否则行内滚动会按
+    // 用户手动滚到的位置重新上推，把超长行拽回（浏览歌词时抢画面）。
+    (state.scrollControllerForTest as dynamic).onUserScrollEnd();
+    await tester.pump(const Duration(milliseconds: 16));
+    final List<double>? afterRelease =
+        (state.inlineScrollInjectionForTest(idx) as List<dynamic>?)?.cast<double>();
+    expect(afterRelease![2], 1);
+
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
     position.dispose();

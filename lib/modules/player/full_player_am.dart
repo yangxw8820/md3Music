@@ -1,4 +1,5 @@
 import '../../core/utils/lyric_timeline.dart';
+import '../../core/a11y/a11y_slider.dart';
 import 'dart:async';
 import 'dart:io' show Platform;
 import 'dart:math' as math;
@@ -231,6 +232,10 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
   // 当前歌曲是否有翻译/罗马音数据，用于 ActionBar 长按切换模式判断
   bool _hasTranslation = false;
   bool _hasRoma = false;
+  /// 副行模式自动校正已应用的键（歌曲身份 + 翻译/罗马音能力）。
+  /// 只在「换歌」或「能力变化」时重算：同一首歌内用户长按选的模式，
+  /// 不该被后续补包/逐字合并触发的重新解析反复覆盖。
+  String _subLineModeSyncKey = '';
 
   // 歌词选择模式是否激活（AppleLyricsView 回调）：激活时隐藏歌词区右下角
   // 的翻译/伴唱角标按钮，避免与选择模式底部操作栏重叠（真机验收反馈）
@@ -1845,11 +1850,17 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
               );
           _hasRoma =
               (romaText != null && romaText.isNotEmpty) ||
-              _parsedLyricsRaw.any((l) => l.roma != null && l.roma!.isNotEmpty);
+              _parsedLyricsRaw.any((l) => l.roma != null && l.roma!.isNotEmpty) ||
+              // 逐字罗马音存在时整行 roma 已被置空（去重），按逐字音译兜底，
+              // 否则「只有逐字罗马音、无翻译」的歌连副行开关按钮都不显示
+              _parsedLyricsRaw.any((l) => l.hasWordPronunciation);
           debugPrint(
             '[RomaToggle] 歌词加载: translationText=${translationText == null ? 'null' : (translationText.isEmpty ? '空串' : 'len=${translationText.length}')} romaText=${romaText == null ? 'null' : (romaText.isEmpty ? '空串' : 'len=${romaText.length}')} → hasTranslation=$_hasTranslation hasRoma=$_hasRoma',
           );
         });
+        // 副行能力刷新后按当前歌曲校正显示模式：换歌、或翻译/罗马音的有无
+        // 发生变化时，按钮图标与副行内容自动跟随，不必用户再长按切换。
+        _syncSubLineModeToCapability(songId);
       });
     }
 
@@ -5318,7 +5329,13 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
               }
               final on = LyricPreferences.instance.showTranslation;
               return InkWell(
-                onTap: () => LyricPreferences.instance.setShowTranslation(!on),
+                onTap: () {
+                  // 短按只切"显不显示"，**不动显示模式**：逐字罗马下关掉再打开
+                  // 仍是逐字罗马（用户明确要求保持）。模式与歌曲能力的对齐只在
+                  // 换歌/歌词加载完成时做一次（见 _syncSubLineModeToCapability），
+                  // 长按才是手动切「翻译 / 罗马音」。
+                  LyricPreferences.instance.setShowTranslation(!on);
+                },
                 onLongPress: _switchLyricSubLineMode,
                 customBorder: const CircleBorder(),
                 // 安全区：外层额外一圈透明热区吸收点击，避免命中歌词行触发跳转
@@ -5357,6 +5374,20 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
     if (mounted && _lyricSelectionActive != active) {
       setState(() => _lyricSelectionActive = active);
     }
+  }
+
+  /// 按当前歌曲的副行能力自动校正显示模式（翻译 / 罗马音）。
+  ///
+  /// 只在「换歌」或「翻译 / 罗马音有无变化」时执行一次：同一首歌内用户长按
+  /// 选定的模式保持不动，后续补包重新解析不会把用户的选择顶掉。
+  void _syncSubLineModeToCapability(String songId) {
+    final key = '$songId|$_hasTranslation|$_hasRoma';
+    if (key == _subLineModeSyncKey) return;
+    _subLineModeSyncKey = key;
+    LyricPreferences.instance.syncDisplayModeToCapability(
+      hasTranslation: _hasTranslation,
+      hasRoma: _hasRoma,
+    );
   }
 
   /// 长按翻译按钮：在「翻译」与「罗马音」显示模式间切换。
@@ -5516,7 +5547,8 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
                                     onChangeEnd: (value) =>
                                         state.apply(playerProvider, value, persist: true),
                                   )
-                            : M3ESlider(
+                            : A11ySlider(
+                              semanticLabel: '音量',
                                 value: volume,
                                 // 不传 divisions = 无级调节（无节点）
                                 decoration: const M3ESliderDecoration(
@@ -6134,7 +6166,8 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
                             label: display.commentFontSize.toStringAsFixed(0),
                             onChanged: (v) => display.setCommentFontSize(v),
                           )
-                        : M3ESlider(
+                        : A11ySlider(
+                          semanticLabel: '评论字号',
                             value: display.commentFontSize,
                             min: 12.0,
                             max: 24.0,

@@ -263,9 +263,42 @@ void main() {
       );
     });
 
-    testWidgets('圆角峰值帧（p=收敛起点）：窗口四角 = 屏幕 r 角 + 抗锯齿', (
+    testWidgets('圆角峰值帧（p=收敛起点）：悬浮条四角 = 屏幕 r 角 + 抗锯齿', (
       tester,
     ) async {
+      const BorderRadius screenRadii = BorderRadius.only(
+        topLeft: Radius.circular(48),
+        topRight: Radius.circular(48),
+        bottomLeft: Radius.circular(48),
+        bottomRight: Radius.circular(48),
+      );
+      await tester.pumpWidget(
+        host(
+          kPlayerPanelRadiusRetractStart,
+          screenRadii: screenRadii,
+          originRadius: 32,
+        ),
+      );
+      final clip = tester.widget<ClipRRect>(
+        find.descendant(
+          of: find.byType(PlayerPanelFrame),
+          matching: find.byType(ClipRRect),
+        ),
+      );
+      expect(clip.borderRadius, screenRadii);
+      expect(
+        clip.clipBehavior,
+        Clip.antiAlias,
+        reason: '有圆角时必须抗锯齿，否则弧边会出现肉眼可见的台阶',
+      );
+    });
+
+    testWidgets('圆角峰值帧：常驻条仅上方两角 = 屏幕 r 角，下方两角保持方角', (
+      tester,
+    ) async {
+      // 常驻条贴屏幕底：设备物理下圆角自行裁切，面板再裁一层会在底缘弧形
+      // 缺口处露出背后的主页面（真机报障「缩小背景时 r 角没有适配设备 r 角」）。
+      // 悬浮条（胶囊/圆盘）四角都适配，常驻条只有上方两角适配。
       const BorderRadius screenRadii = BorderRadius.only(
         topLeft: Radius.circular(48),
         topRight: Radius.circular(48),
@@ -281,11 +314,23 @@ void main() {
           matching: find.byType(ClipRRect),
         ),
       );
-      expect(clip.borderRadius, screenRadii);
+      final radius = clip.borderRadius as BorderRadius;
+      expect(radius.topLeft, screenRadii.topLeft);
+      expect(radius.topRight, screenRadii.topRight);
+      expect(
+        radius.bottomLeft,
+        Radius.zero,
+        reason: '常驻条下方两角必须保持方角',
+      );
+      expect(
+        radius.bottomRight,
+        Radius.zero,
+        reason: '常驻条下方两角必须保持方角',
+      );
       expect(
         clip.clipBehavior,
         Clip.antiAlias,
-        reason: '有圆角时必须抗锯齿，否则弧边会出现肉眼可见的台阶',
+        reason: '上方两角有弧度时必须抗锯齿',
       );
     });
 

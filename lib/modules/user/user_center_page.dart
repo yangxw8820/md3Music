@@ -164,8 +164,12 @@ class _UserCenterPageState extends State<UserCenterPage> {
         // 滚动隐去会让头像直接顶进状态栏。
         chrome: GlassAppBarChrome.always,
         actions: [
+          // a11y: 顶栏两个图标按钮原来都没有 tooltip —— 无障碍树里两个节点
+          // content-desc 全空，TalkBack 只会念「按钮」，盲人无法区分哪个是设置、
+          // 哪个是登录/退出（真机实测复现）。tooltip 是给它们起名的最低成本正路。
           AppIconButton(
             icon: const Icon(Icons.settings),
+            tooltip: '设置',
             onPressed: () => Navigator.of(
               context,
             rootNavigator: true,
@@ -174,6 +178,7 @@ class _UserCenterPageState extends State<UserCenterPage> {
           Consumer<KugouProvider>(
             builder: (context, kugou, _) => AppIconButton(
               icon: Icon(kugou.isLoggedIn ? Icons.logout : Icons.login),
+              tooltip: kugou.isLoggedIn ? '退出登录' : '登录',
               onPressed: kugou.isLoggedIn
                   ? () => _confirmLogout(context, kugou)
                   : () => Navigator.of(context, rootNavigator: true).push(

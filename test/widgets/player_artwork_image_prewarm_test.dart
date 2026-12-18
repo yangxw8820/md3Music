@@ -1,6 +1,7 @@
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:md3music/core/services/artwork_quality_gate.dart';
 import 'package:md3music/modules/player/mini_player.dart';
 import 'package:md3music/widgets/player_artwork_image.dart';
 
@@ -11,6 +12,15 @@ import 'package:md3music/widgets/player_artwork_image.dart';
 /// 数字上表现为日志打了 `prewarm ok` 但 `worst` 的 GPU 位原地不动（上一轮阴影预热
 /// 就是这么被否证的）。所以这里不测「有没有画」，测「键对不对、该不该画」。
 void main() {
+  setUp(() {
+    artworkHighResolutionAllowed.value = false;
+    artwork400OnlyEnabled.value = false;
+  });
+  tearDown(() {
+    artworkHighResolutionAllowed.value = false;
+    artwork400OnlyEnabled.value = false;
+  });
+
   const url = 'https://cdn.example.com/cover.jpg';
 
   ImageProvider<Object>? providerFor(double width, double dpr) =>
@@ -19,6 +29,100 @@ void main() {
         settledLogicalWidth: width,
         devicePixelRatio: dpr,
       );
+
+  group('播放页高清封面 URL', () {
+    const low =
+        'https://imge.kugou.com/stdmusic/400/20250619/20250619063312370660.jpg';
+    const high =
+        'https://imge.kugou.com/stdmusic/1440/20250619/20250619063312370660.jpg';
+
+    test('酷狗 400 档升到 1440，其他 host / 无尺寸段 / 更高档不动', () {
+      expect(playerArtworkDisplayUri(low), high);
+      expect(
+        playerArtworkDisplayUri(low.replaceFirst('imge.', 'imgessl.')),
+        high.replaceFirst('imge.', 'imgessl.'),
+      );
+      expect(
+        playerArtworkDisplayUri(low, highResolution: false),
+        low,
+      );
+      expect(
+        playerArtworkDisplayUri(
+          'https://imge.kugou.com/stdmusic/20250619/a.jpg',
+        ),
+        'https://imge.kugou.com/stdmusic/20250619/a.jpg',
+      );
+      expect(
+        playerArtworkDisplayUri(
+          'https://imge.kugou.com/stdmusic/2000/20250619/a.jpg',
+        ),
+        'https://imge.kugou.com/stdmusic/2000/20250619/a.jpg',
+      );
+      expect(playerArtworkDisplayUri(url), url);
+      expect(
+        playerArtworkDisplayUri('local:///sdcard/Music/a.mp3'),
+        'local:///sdcard/Music/a.mp3',
+      );
+    });
+
+    test('转场预热/就绪探测固定使用 400，不提前请求高清', () {
+      final provider = coverPrewarmProviderFor(
+        artworkUri: low,
+        settledLogicalWidth: 336,
+        devicePixelRatio: 3,
+      );
+      expect(
+        provider,
+        ResizeImage.resizeIfNeeded(
+          1024,
+          null,
+          CachedNetworkImageProvider(low),
+        ),
+      );
+      expect(provider, isNot(CachedNetworkImageProvider(high)));
+    });
+
+    testWidgets('组件先请求 400，音频 ready 后才升级 1440；小封面不升级', (
+      tester,
+    ) async {
+      const artwork =
+          'https://imge.kugou.com/stdmusic/400/20250619/a.jpg';
+      const hdArtwork =
+          'https://imge.kugou.com/stdmusic/1440/20250619/a.jpg';
+
+      Future<void> pump({bool highResolution = true}) async {
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: PlayerArtworkImage(
+              artworkUri: artwork,
+              highResolution: highResolution,
+            ),
+          ),
+        );
+      }
+
+      await pump();
+      CachedNetworkImage image() =>
+          tester.widget<CachedNetworkImage>(find.byType(CachedNetworkImage));
+      expect(image().imageUrl, artwork);
+
+      artworkHighResolutionAllowed.value = true;
+      await tester.pump();
+      expect(image().imageUrl, hdArtwork);
+
+      artwork400OnlyEnabled.value = true;
+      await tester.pump();
+      expect(image().imageUrl, artwork);
+
+      artwork400OnlyEnabled.value = false;
+      await tester.pump();
+      expect(image().imageUrl, hdArtwork);
+
+      await pump(highResolution: false);
+      expect(image().imageUrl, artwork);
+    });
+  });
 
   group('缓存键必须与飞行层逐位相同', () {
     test('在线封面：336 逻辑宽 × dpr 3 → 档位 1024，与 resizeIfNeeded 同键', () {

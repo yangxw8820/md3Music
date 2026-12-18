@@ -26,6 +26,7 @@
 /// - 无 scope 祖先（push 出来的二级路由）→ 读取结果默认"按最底部处理"。
 library;
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/widgets.dart';
 
 import 'bottom_chrome_dimens.dart';
@@ -36,6 +37,7 @@ typedef BottomChromeState = ({
   Animation<double>? animation,
   bool hasBottomChrome,
   bool ascending,
+  ValueListenable<double>? scrollAnimation,
 });
 
 class BottomChromeScope extends InheritedWidget {
@@ -44,6 +46,7 @@ class BottomChromeScope extends InheritedWidget {
     required this.hasBottomChrome,
     this.bottomChromeCollapse = 0.0,
     this.collapseProgress,
+    this.scrollCollapseProgress,
     this.collapseAscending = true,
     required super.child,
   });
@@ -65,6 +68,18 @@ class BottomChromeScope extends InheritedWidget {
   /// （横屏侧栏 / 已收起）或无祖先时，消费方按「自身即屏幕最底部」（t = 1）
   /// 处理，与 [chromeCollapseOf] 的兜底口径一致。
   final Animation<double>? collapseProgress;
+
+  /// **只含滚动跟手那一位**的逐帧进度源（`ResponsiveScaffold` 的
+  /// `_scrollCollapse`，0 = 底栏完整在场，1 = 已完全让位）。
+  ///
+  /// 与 [collapseProgress]（路由 ∨ 滚动，逐帧取大）的区别：本字段**不含路由
+  /// 转场**。需要「只有用户上划才生效」的消费方读它 —— 悬浮胶囊的左右内收、
+  /// 只留播放键、以及沉底后补位的两颗圆钮都必须由**滚动**驱动，进二级页的
+  /// 路由转场不得触发（见 `glass_sink_row.dart`）。
+  ///
+  /// 无 scope 祖先时为 null，消费方按「没人在滚动」处理。与 [collapseProgress]
+  /// 一样**只走 [collapseStateOf] 的一次性读数**，不要在 build 里 `dependOn`。
+  final ValueListenable<double>? scrollCollapseProgress;
 
   /// 收起进度此刻的**运动方向**：`true` = 正在递增（去程，Dock 下沉），
   /// `false` = 正在递减（返程，Dock 回来）。
@@ -115,6 +130,7 @@ class BottomChromeScope extends InheritedWidget {
       animation: scope?.collapseProgress,
       hasBottomChrome: scope?.hasBottomChrome ?? false,
       ascending: scope?.collapseAscending ?? true,
+      scrollAnimation: scope?.scrollCollapseProgress,
     );
   }
 

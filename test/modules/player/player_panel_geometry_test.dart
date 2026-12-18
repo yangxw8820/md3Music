@@ -333,6 +333,24 @@ void main() {
       }
     });
 
+    test('常驻条 + 设备上报屏幕 r 角：仅上方两角适配，下方两角恒方角', () {
+      // 常驻条贴屏幕底：设备物理下圆角自行裁切，面板再裁一层会在底缘弧形
+      // 缺口处露出背后的主页面。悬浮条（originRadius > 0）四角都适配。
+      const Rect resident = Rect.fromLTWH(0, 709, 400, 789);
+      final peak = contour(
+        kPlayerPanelRadiusRetractStart,
+        originRect: resident,
+        originRadius: 0,
+      );
+      expect(peak.radius.topLeft, screenRadii.topLeft);
+      expect(peak.radius.topRight, screenRadii.topRight);
+      expect(peak.radius.bottomLeft, Radius.zero);
+      expect(peak.radius.bottomRight, Radius.zero);
+      // 尾段收回：上方两角从设备 r 角收回 0，终态方角满铺
+      final end = contour(1, originRect: resident, originRadius: 0);
+      expect(end.radius, BorderRadius.zero);
+    });
+
     test('全程单调：上沿只上移、下沿只下移、左缘只左移、右缘只右移', () {
       var prev = contour(0);
       for (var i = 1; i <= 100; i++) {

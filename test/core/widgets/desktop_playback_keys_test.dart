@@ -18,11 +18,13 @@
 // 每个平台敏感用例都带 `TargetPlatformVariant.only(TargetPlatform.windows)`：
 // 本层门控是 `isWindowsDesktop`（`defaultTargetPlatform` 口径），测试默认平台是
 // android，不加 variant 时整层是直通的。
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:md3music/core/utils/app_toast.dart';
 import 'package:md3music/core/widgets/desktop_playback_keys.dart';
 import 'package:md3music/data/models/song.dart';
 import 'package:md3music/modules/player/player_video_active.dart';
@@ -126,8 +128,9 @@ void main() {
   /// 冒泡穿过本层、到达 `Shortcuts` 之内探针的按键（= 本层放行）。
   late List<LogicalKeyboardKey> escaped;
   late List<String> toasts;
-
-  const MethodChannel toastChannel = MethodChannel('md3music/desktop_message');
+  /// Windows 端 toast 出口：showToast 走 desktopSnackMessages 流（本测试按
+  /// 平台分流走 Windows 分支），订阅捕获文案。
+  StreamSubscription<DesktopSnackMessage>? toastSub;
 
   setUp(() {
     SharedPreferences.setMockInitialValues({});
@@ -136,19 +139,13 @@ void main() {
     escaped = <LogicalKeyboardKey>[];
     toasts = <String>[];
     DesktopPlaybackKeys.resetFeedbackThrottle();
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(toastChannel, (call) async {
-          final args = call.arguments;
-          if (args is Map && args['message'] is String) {
-            toasts.add(args['message'] as String);
-          }
-          return true;
-        });
+    toastSub = desktopSnackMessages.listen((message) {
+      toasts.add(message.text);
+    });
   });
 
   tearDown(() {
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(toastChannel, null);
+    toastSub?.cancel();
     player.dispose();
     AudioServiceLoader.setTestOverride(null);
     while (kVideoPlaybackActive.value) {
@@ -182,7 +179,7 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  /// 发一次按键并放行一次微任务（Toast 走异步 MethodChannel）。
+  /// 发一次按键并放行一帧（Toast 走广播流，宿主 setState 后需一帧呈现）。
   Future<void> press(WidgetTester tester, LogicalKeyboardKey key) async {
     await tester.sendKeyEvent(key);
     await tester.pump();
@@ -532,7 +529,7 @@ void main() {
     );
   }, variant: _windows);
 
-  testWidgets('音量提示走原生 Toast（节流后不逐击弹）', (tester) async {
+  testWidgets('音量提示走 SnackBar 消息流（节流后不逐击弹）', (tester) async {
     await pump(tester, const Placeholder());
 
     await press(tester, LogicalKeyboardKey.arrowUp);

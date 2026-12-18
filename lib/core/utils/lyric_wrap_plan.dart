@@ -12,6 +12,7 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/painting.dart';
 
 import 'package:md3music/widgets/apple_lyrics/models/lyric_line.dart';
+import 'lyric_autospace.dart';
 import 'lyric_line_balance.dart';
 
 /// 断点所在的单元空间。
@@ -100,11 +101,16 @@ class LyricWrapPlanner {
   }
 
   /// 按行类型分派：有 words 走 word 空间，否则走文本空间。
+  ///
+  /// [autoSpace] 见 [forUnits]。逐字行用 `gapInUnitWidth` 模式：间距并入
+  /// 每个 word 的宽度而不插入行文本 —— `WordRenderer` 按 word 落点逐字绘制，
+  /// 行文本里多出的空格字符没有对应 word 会错位。
   static LyricWrapPlan forLine(
     LyricLine line,
     TextStyle style,
     double maxWidth, {
     required bool balanced,
+    bool autoSpace = false,
   }) {
     if (line.words.isNotEmpty) {
       return forUnits(
@@ -113,17 +119,31 @@ class LyricWrapPlanner {
         maxWidth,
         balanced: balanced,
         space: LyricUnitSpace.words,
+        autoSpace: autoSpace,
+        // 逐字行：间距并入 word 宽度，不改行文本
+        gapInUnitWidth: true,
       );
     }
-    return forText(line.text, style, maxWidth, balanced: balanced);
+    return forText(
+      line.text,
+      style,
+      maxWidth,
+      balanced: balanced,
+      autoSpace: autoSpace,
+    );
   }
 
   /// 任意文本（MD 主行 / 副行、AM 无 word 的行都走这里）。
+  ///
+  /// [autoSpace] 见 [forUnits]；关闭平衡时走 `_painterWrap`（TextPainter 自动
+  /// 换行），该路径暂不支持自动间距 —— 与「关闭平衡 = 旧行为逐字一致」的
+  /// 既有契约保持一致。
   static LyricWrapPlan forText(
     String text,
     TextStyle style,
     double maxWidth, {
     required bool balanced,
+    bool autoSpace = false,
   }) {
     if (!balanced) return _painterWrap(text, style, maxWidth);
     return forUnits(
@@ -132,19 +152,29 @@ class LyricWrapPlanner {
       maxWidth,
       balanced: true,
       space: LyricUnitSpace.segments,
+      autoSpace: autoSpace,
     );
   }
 
   /// 已知单元文本时直接求计划（KRC 行、以及已分好段的文本）。
+  ///
+  /// [autoSpace] 为 true 时在相邻单元边界按脚本切换插入全角间距（P2-3）。
+  /// [gapInUnitWidth] 为 true 时，间距宽度**计入该单元自身的宽度**而不是
+  /// 拼进行文本 —— 逐字行（KRC）必须用这个模式：`WordRenderer` 按 word 落点
+  /// 逐字绘制，行文本里多出的空格字符没有对应 word 会错位；把间距算进单元宽
+  /// 则两侧口径天然一致。
   static LyricWrapPlan forUnits(
     List<String> unitTexts,
     TextStyle style,
     double maxWidth, {
     required bool balanced,
     required LyricUnitSpace space,
+    bool autoSpace = false,
+    bool gapInUnitWidth = false,
   }) {
     final String key =
-        'U|${space.index}|$balanced|${_widthKey(maxWidth)}|'
+        'U|${space.index}|$balanced|$autoSpace|$gapInUnitWidth|'
+        '${_widthKey(maxWidth)}|'
         '${_styleKey(style)}|${_unitsKeyPart(unitTexts)}';
     final LyricWrapPlan? cached = _lookup(key);
     if (cached != null) return cached;
@@ -152,7 +182,26 @@ class LyricWrapPlanner {
     final List<BalanceUnit> units = <BalanceUnit>[];
     final String metricKey = _styleKey(style);
     TextPainter? painter;
-    for (final String t in unitTexts) {
+    // 自动间距在相邻单元边界插入：先判定，再按模式计入宽度
+    final List<bool> gapAfter = List<bool>.filled(unitTexts.length, false);
+    double gapPx = 0;
+    if (autoSpace && unitTexts.length > 1) {
+      for (int i = 0; i + 1 < unitTexts.length; i++) {
+        gapAfter[i] = needsAutospaceGap(
+          classifyUnitTail(unitTexts[i]),
+          classifyUnitHead(unitTexts[i + 1]),
+        );
+      }
+      if (gapAfter.any((g) => g)) {
+        final TextPainter gp = painter ??=
+            TextPainter(textDirection: TextDirection.ltr);
+        gp.text = TextSpan(text: kAutospaceGapChar, style: style);
+        gp.layout();
+        gapPx = gp.width * kAutospaceGapScaleX;
+      }
+    }
+    for (int i = 0; i < unitTexts.length; i++) {
+      final String t = unitTexts[i];
       final String widthKey = '$t\u0002$metricKey';
       double? w = _unitWidthCache[widthKey];
       if (w == null) {
@@ -163,6 +212,10 @@ class LyricWrapPlanner {
         w = p.width;
         _rememberUnitWidth(widthKey, w);
       }
+      // gapInUnitWidth：间距并入本单元宽度（逐字行用，行文本不变）
+      if (gapInUnitWidth && i < gapAfter.length && gapAfter[i]) {
+        w += gapPx;
+      }
       units.add(BalanceUnit(text: t, width: w, isSpace: t.trim().isEmpty));
     }
     painter?.dispose();
@@ -170,7 +223,15 @@ class LyricWrapPlanner {
     final List<int> starts = balanced
         ? balancedRowStarts(units, maxWidth)
         : greedyRowStarts(units, maxWidth);
-    final LyricWrapPlan plan = _buildPlan(units, starts, space);
+    final LyricWrapPlan plan = _buildPlan(
+      units,
+      starts,
+      space,
+      autoSpace: autoSpace,
+      // 逐字模式的间距已并入单元宽度，行文本里不再重复插入
+      insertGapInText: !gapInUnitWidth,
+      style: style,
+    );
     _remember(key, plan);
     return plan;
   }
@@ -230,24 +291,56 @@ class LyricWrapPlanner {
   }
 
   /// 按断点把单元切成行文本与行宽。
+  ///
+  /// P2-3：若开启「中英文自动间距」，在**相邻单元的边界**插入全角空格，
+  /// 并把插入的宽度计入行宽 —— 这样测宽与绘制同源（本仓铁律），
+  /// 不会出现「计划按无间距算、绘制带间距」导致的行数与位置错位。
   static LyricWrapPlan _buildPlan(
     List<BalanceUnit> units,
     List<int> starts,
-    LyricUnitSpace space,
-  ) {
+    LyricUnitSpace space, {
+    required bool autoSpace,
+    bool insertGapInText = true,
+    TextStyle? style,
+  }) {
     final List<String> rowTexts = <String>[];
     final List<double> rowWidths = <double>[];
-    for (int r = 0; r < starts.length; r++) {
-      final int s = starts[r];
-      final int e = r + 1 < starts.length ? starts[r + 1] : units.length;
-      final StringBuffer sb = StringBuffer();
-      double w = 0;
-      for (int i = s; i < e; i++) {
-        sb.write(units[i].text);
-        w += units[i].width;
+    TextPainter? widthPainter;
+    try {
+      for (int r = 0; r < starts.length; r++) {
+        final int s = starts[r];
+        final int e = r + 1 < starts.length ? starts[r + 1] : units.length;
+        final StringBuffer sb = StringBuffer();
+        double w = 0;
+        for (int i = s; i < e; i++) {
+          // 相邻单元之间按脚本切换插入间距（单元内已是同一分词，不需再判）
+          if (autoSpace && insertGapInText && i > s) {
+            final AutospaceKind prevKind =
+                classifyUnitTail(units[i - 1].text);
+            final AutospaceKind nextKind =
+                classifyUnitHead(units[i].text);
+            if (needsAutospaceGap(prevKind, nextKind)) {
+              sb.write(kAutospaceGapChar);
+              // 间距宽度：用全角空格的实测宽 × 0.125（AMLL ScaleXSpan 口径）
+              if (style != null) {
+                final TextPainter p =
+                    widthPainter ??= TextPainter(textDirection: TextDirection.ltr);
+                p.text = TextSpan(text: kAutospaceGapChar, style: style);
+                p.layout();
+                w += p.width * kAutospaceGapScaleX;
+              } else {
+                w += units[i].width * kAutospaceGapScaleX;
+              }
+            }
+          }
+          sb.write(units[i].text);
+          w += units[i].width;
+        }
+        rowTexts.add(sb.toString());
+        rowWidths.add(w);
       }
-      rowTexts.add(sb.toString());
-      rowWidths.add(w);
+    } finally {
+      widthPainter?.dispose();
     }
     if (rowTexts.isEmpty) {
       rowTexts.add('');

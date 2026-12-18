@@ -75,8 +75,10 @@ class FloatingLyricService : Service() {
     // SCREEN_OFF/ON 广播接收器（onCreate 注册，onDestroy 注销）
     private var screenReceiver: BroadcastReceiver? = null
 
-    // touch/drag — vertical only
+    // touch/drag；横向是否生效由 allowHorizontalMove 决定。
+    private var initialX = 0
     private var initialY = 0
+    private var initialTouchX = 0f
     private var initialTouchY = 0f
     private var isDragging = false
     private var dragStartTime = 0L
@@ -87,6 +89,7 @@ class FloatingLyricService : Service() {
     /// 本次按下的落点是否在上区（歌词预览）；只有落在上区的轻点才展开/收起。
     private var touchOnLyricArea = false
     private var locked = false
+    private var allowHorizontalMove = false
 
     // config
     private var fontSizeSp = 18f
@@ -160,6 +163,7 @@ class FloatingLyricService : Service() {
         // AudioPlaybackService 保活通知用 1002，这里用 1003 保持唯一。
         const val NOTIFICATION_ID = 1003
         private const val PREFS_NAME = "floating_lyric"
+        private const val KEY_X_PX = "x_px"
         private const val KEY_Y_PX = "y_px"
         const val KEY_STATUS_MODE = "status_bar_mode"
         const val PREFS_STATUS_NAME = PREFS_NAME
@@ -204,6 +208,7 @@ class FloatingLyricService : Service() {
         const val EXTRA_DOUBLE_LINE = "doubleLine"
         const val EXTRA_OPACITY = "opacity"
         const val EXTRA_LOCKED = "locked"
+        const val EXTRA_ALLOW_HORIZONTAL_MOVE = "allowHorizontalMove"
         const val EXTRA_GRADIENT_START = "gradientStart"
         const val EXTRA_GRADIENT_END = "gradientEnd"
         const val EXTRA_UNPLAYED_COLOR = "unplayedColor"
@@ -252,6 +257,9 @@ class FloatingLyricService : Service() {
             statusPrefs.getInt(KEY_STATUS_PORTRAIT_WIDTH_PERCENT, 30).coerceIn(15, 90)
         statusLandscapeWidthPercent =
             statusPrefs.getInt(KEY_STATUS_LANDSCAPE_WIDTH_PERCENT, 55).coerceIn(15, 90)
+        allowHorizontalMove = getSharedPreferences(
+            "FlutterSharedPreferences", MODE_PRIVATE,
+        ).getBoolean("flutter.settings_dl_allow_horizontal_move", false)
         startForeground(NOTIFICATION_ID, createNotification())
         if (!createFloatingView()) {
             Log.w(TAG, "Floating view not created; service stopped")
@@ -327,6 +335,7 @@ class FloatingLyricService : Service() {
                     intent.getBooleanExtra(EXTRA_DOUBLE_LINE, doubleLine),
                     intent.getIntExtra(EXTRA_OPACITY, opacity),
                     intent.getBooleanExtra(EXTRA_LOCKED, locked),
+                    intent.getBooleanExtra(EXTRA_ALLOW_HORIZONTAL_MOVE, allowHorizontalMove),
                     intent.getIntExtra(EXTRA_GRADIENT_START, gradientStart),
                     intent.getIntExtra(EXTRA_GRADIENT_END, gradientEnd),
                     intent.getIntExtra(EXTRA_UNPLAYED_COLOR, unplayedColor),
@@ -385,7 +394,7 @@ class FloatingLyricService : Service() {
 
     /// 可空参数 = 字段不变（保持与 intent extra 缺省语义一致）
     fun handleSetConfig(fontSize: Float?, displayScale: Float?, doubleLine: Boolean?,
-                        opacity: Int?, locked: Boolean?,
+                        opacity: Int?, locked: Boolean?, allowHorizontalMove: Boolean? = null,
                         gradientStart: Int?, gradientEnd: Int?, unplayedColor: Int?,
                         colorMode: Int?, activePreset: Int?,
                         customStart: Int?, customEnd: Int?, customUnplayed: Int?,
@@ -401,6 +410,10 @@ class FloatingLyricService : Service() {
                 this.locked = it
                 applyLockState()
             }
+        }
+        allowHorizontalMove?.let {
+            this.allowHorizontalMove = it
+            if (!it) centerHorizontally(resetSavedPosition = true)
         }
         gradientStart?.let { this.gradientStart = it }
         gradientEnd?.let { this.gradientEnd = it }
@@ -498,6 +511,22 @@ class FloatingLyricService : Service() {
         updateNotification()
     }
 
+    /// 关闭横向移动后回到屏幕水平中心；X 坐标的重力原点是屏幕中心。
+    private fun centerHorizontally(resetSavedPosition: Boolean) {
+        params?.let { p ->
+            if (p.x != 0) {
+                p.x = 0
+                try {
+                    windowManager?.updateViewLayout(rootView, p)
+                } catch (_: Exception) {}
+            }
+        }
+        if (resetSavedPosition) {
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                .edit().putInt(KEY_X_PX, 0).apply()
+        }
+    }
+
     /// Apply lock state: toggle click-through
     private fun applyLockState() {
         val wm = windowManager ?: return
@@ -531,10 +560,10 @@ class FloatingLyricService : Service() {
         lyricText2?.visibility = if (doubleLine) View.VISIBLE else View.GONE
 
         lyricText1?.setGradient(gradientStart, gradientEnd)
-        lyricText2?.setGradient(gradientStart, gradientEnd)
         // 同步未唱色给文本视图（KRC 逐字二分色模式下未唱部分用此色）
         lyricText1?.setUnplayedColor(unplayedColor)
-        lyricText2?.setUnplayedColor(unplayedColor)
+        // 副行（翻译/下一句）始终纯白，不随已唱渐变与未唱色变化 —— 与 Windows 浮窗一致
+        lyricText2?.solidColor = Color.WHITE
 
         // Background opacity
         val bgAlpha = (opacity * 255 / 100).coerceIn(0, 255)
@@ -706,17 +735,17 @@ class FloatingLyricService : Service() {
             gravity = Gravity.CENTER
         }
         val col = lyricArea as LinearLayout
+        col.layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
 
-        // 窗口宽度固定：随文字变化宽度会触发 WindowManager 重定位
-        // （先瞬移后动画回中）。固定后 gravity 居中恒成立，永不跳动。
-        // 只留 16dp 边距：5 个色块（预设×4 + 自定义）+ 分段控件要在内容区排下，
-        // 32dp 时第 5 个色块被裁掉（2026-10-10 用户反馈）。
+        // 折叠时窗口宽度跟随当前歌词，不再固定为屏宽。windowWidthPx 只作为
+        // 长歌词与展开面板时的最大宽度：屏宽 - 16dp，避免超宽/控件被裁。
         windowWidthPx = resources.displayMetrics.widthPixels - dp(16)
-        val fixedWindowWidth = windowWidthPx
 
-        // 歌词文本最大宽度：窗口宽减去根 padding(20×2)，LinearLayout 约束实际生效，
-        // maxWidth 保留为兜底，防止超长歌词撑破窗口
-        lyricMaxWidthPx = fixedWindowWidth - dp(40)
+        // 歌词文本最大宽度：最大窗口宽减去根 padding(20×2)。
+        lyricMaxWidthPx = windowWidthPx - dp(40)
         val lyricMaxWidth = lyricMaxWidthPx
 
         lyricText1 = GradientTextView(this).apply {
@@ -733,6 +762,8 @@ class FloatingLyricService : Service() {
             maxLines = 2
             maxWidth = lyricMaxWidth
             setPadding(dp(8), dp(2), dp(8), dp(6))
+            // 副行始终纯白，不参与渐变/逐字着色（applyConfig 会再次设置，这里兜底）
+            solidColor = Color.WHITE
             visibility = View.GONE
         }
         col.addView(lyricText1)
@@ -811,18 +842,26 @@ class FloatingLyricService : Service() {
         }
 
         params = WindowManager.LayoutParams(
-            fixedWindowWidth,
+            WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             layoutType,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT
         ).apply {
-            // Centered horizontally, vertical position adjustable
+            // 以屏幕水平中心为原点，x 是相对中心的偏移；y 是距屏幕顶部的距离。
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            x = 0  // Always centered: X locked to 0
+            val positionPrefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            // 关闭横向移动后，忽略上次自由拖动留下的 X，强制居中。
+            x = FloatingLyricPosition.restoredCenterX(
+                allowHorizontalMove,
+                positionPrefs.getInt(KEY_X_PX, 0),
+            )
+            if (!allowHorizontalMove) {
+                positionPrefs.edit().putInt(KEY_X_PX, 0).apply()
+            }
             // 恢复上次拖动位置；clamp 防止换机/旋转后屏幕变矮导致位置落在屏幕外
-            y = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            y = positionPrefs
                 .getInt(KEY_Y_PX, dp(80))
                 .coerceIn(0, resources.displayMetrics.heightPixels - dp(120))
         }
@@ -940,7 +979,12 @@ class FloatingLyricService : Service() {
         windowWidthPx = newWidth
         lyricMaxWidthPx = newMaxWidth
 
-        p.width = newWidth
+        p.width = if (expanded) newWidth else WindowManager.LayoutParams.WRAP_CONTENT
+        if (expanded) {
+            p.x = FloatingLyricPosition.clampCenterX(
+                p.x, resources.displayMetrics.widthPixels, newWidth,
+            )
+        }
         // 旋转后屏幕高度变化，重新 clamp 纵向位置，防止落在屏幕外
         p.y = p.y.coerceIn(0, resources.displayMetrics.heightPixels - dp(120))
 
@@ -955,12 +999,39 @@ class FloatingLyricService : Service() {
         try {
             wm.updateViewLayout(root, p)
         } catch (_: Exception) {}
+        if (!expanded) {
+            // WRAP_CONTENT 要等下一帧才有新实际宽度，再按它校准横向位置。
+            root.post {
+                val current = params ?: return@post
+                val width = root.width.takeIf { it > 0 } ?: return@post
+                val nextX = FloatingLyricPosition.clampCenterX(
+                    current.x, resources.displayMetrics.widthPixels, width,
+                )
+                if (nextX == current.x) return@post
+                current.x = nextX
+                try {
+                    wm.updateViewLayout(root, current)
+                } catch (_: Exception) {}
+            }
+        }
     }
 
     private fun toggleExpanded() {
         if (isDragging) return
         if (locked) return  // Can't expand when locked
         setExpanded(!expanded, animate = true)
+    }
+
+    /// 折叠时让 WindowManager 按歌词内容测量；展开后恢复面板所需的最大宽度。
+    private fun updateWindowWidthForExpandedState() {
+        val p = params ?: return
+        val target = if (expanded) windowWidthPx
+        else WindowManager.LayoutParams.WRAP_CONTENT
+        if (p.width == target) return
+        p.width = target
+        try {
+            windowManager?.updateViewLayout(rootView, p)
+        } catch (_: Exception) {}
     }
 
     /// 展开 / 收起下区。
@@ -975,11 +1046,13 @@ class FloatingLyricService : Service() {
         val to = if (expand) natural else 0
 
         cancelHeightAnimation()
+        if (expand) updateWindowWidthForExpandedState()
         if (!animate || natural <= 0 || from == to) {
             applyControlHeight(to)
             holder.visibility = if (expand) View.VISIBLE else View.GONE
             holder.alpha = 1f
             releaseControlHeight(holder, to == 0)
+            updateWindowWidthForExpandedState()
             return
         }
 
@@ -987,6 +1060,7 @@ class FloatingLyricService : Service() {
             if (to == 0) holder.visibility = View.GONE
             holder.alpha = 1f
             releaseControlHeight(holder, to == 0)
+            updateWindowWidthForExpandedState()
         }
     }
 
@@ -1728,14 +1802,16 @@ class FloatingLyricService : Service() {
         }
     }
 
-    /// Touch listener: vertical-only drag (X locked at center)
+    /// 拖动歌词：允许横向时 X/Y 同时移动；关闭时 X 保持按下时的值。
     private fun setupTouchListener(view: View) {
         view.setOnTouchListener { _, event ->
             if (locked) return@setOnTouchListener false
 
-            when (event.action) {
+            when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    initialX = params?.x ?: 0
                     initialY = params?.y ?: 0
+                    initialTouchX = event.rawX
                     initialTouchY = event.rawY
                     isDragging = false
                     dragStartTime = System.currentTimeMillis()
@@ -1747,27 +1823,44 @@ class FloatingLyricService : Service() {
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - initialTouchX
                     val dy = event.rawY - initialTouchY
-                    if (Math.abs(dy) > 10) {
+                    if (kotlin.math.abs(dx) > dp(8) ||
+                        kotlin.math.abs(dy) > dp(8)
+                    ) {
                         isDragging = true
                     }
                     if (isDragging) {
-                        // Only move vertically — X stays at 0 (centered)
-                        params?.y = initialY + dy.toInt()
-                        windowManager?.updateViewLayout(rootView, params)
+                        params?.let { p ->
+                            if (allowHorizontalMove) {
+                                val width = rootView?.width?.takeIf { it > 0 }
+                                    ?: windowWidthPx
+                                p.x = FloatingLyricPosition.clampCenterX(
+                                    initialX + dx.toInt(),
+                                    resources.displayMetrics.widthPixels,
+                                    width,
+                                )
+                            }
+                            p.y = initialY + dy.toInt()
+                        }
+                        try {
+                            windowManager?.updateViewLayout(rootView, params)
+                        } catch (_: Exception) {}
                     }
                     true
                 }
-                MotionEvent.ACTION_UP -> {
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     if (isDragging) {
-                        params?.y?.let { y ->
+                        params?.let { p ->
                             getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
                                 .edit()
-                                .putInt(KEY_Y_PX, y)
+                                .putInt(KEY_X_PX, p.x)
+                                .putInt(KEY_Y_PX, p.y)
                                 .apply()
                         }
                     }
-                    if (!isDragging && System.currentTimeMillis() - dragStartTime < 300 &&
+                    if (event.actionMasked == MotionEvent.ACTION_UP &&
+                        !isDragging && System.currentTimeMillis() - dragStartTime < 300 &&
                         touchOnLyricArea
                     ) {
                         toggleExpanded()
@@ -1814,6 +1907,16 @@ class GradientTextView(context: Context) : TextView(context) {
     private var endColor = 0xFFFF00FF.toInt()
     // 未唱色（白色），用于逐字二分色模式下绘制未唱部分
     private var unplayedColor = 0xFFFFFFFF.toInt()
+
+    /// 副行（翻译/下一句）纯色模式：非空时整行固定为该色，
+    /// 不参与已唱渐变与逐字二分色——桌面歌词第二行要求"始终白色不变"，
+    /// 与 Windows 浮窗固定白色绘制保持一致。
+    var solidColor: Int? = null
+        set(value) {
+            field = value
+            gradientShader = null
+            invalidate()
+        }
 
     // P0: 缓存 LinearGradient shader，避免 onDraw 每帧新建对象引发 GC 卡顿。
     // shader 只与颜色和宽度相关，仅在它们变化时重建
@@ -1996,6 +2099,16 @@ class GradientTextView(context: Context) : TextView(context) {
 
     override fun onDraw(canvas: Canvas) {
         val width = measuredWidth.toFloat()
+
+        // 副行纯色模式：不建 shader、不参与二分色，整行按固定色绘制后返回
+        solidColor?.let { color ->
+            val savedTextColor = currentTextColor
+            setTextColor(color)
+            paint.shader = null
+            super.onDraw(canvas)
+            setTextColor(savedTextColor)
+            return
+        }
 
         // 只画文字本身：已唱用渐变色，未唱用未唱色。不描边、不投影、不铺底板
         // —— 用户要求去掉一切多余样式，可读性交给「不透明度」这一项设置。

@@ -542,8 +542,10 @@ void main() {
       for (int i = 0; i < 100; i++) {
         controller.tick(0.1);
       }
-      expect(controller.isWaitingForAutoReturn, isTrue,
-          reason: '抑制期间倒计时冻结');
+      expect(controller.isWaitingForAutoReturn, isFalse,
+          reason: '抑制期间不算等待回弹，否则视图 Ticker 会满帧空转');
+      expect(controller.isConverged, isTrue,
+          reason: '选择模式画面应静止，满足停 Ticker 判定');
       expect(controller.currentTarget, closeTo(110, 0.5));
 
       controller.suppressFollow = false;

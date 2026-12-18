@@ -45,8 +45,12 @@ void main() {
     expect(provider.hiddenTabs, isNot(contains('library')));
     expect(
       provider.hiddenTabs,
-      containsAll(['search', 'charts', 'recognition']),
-      reason: '搜索/排行榜/听歌识曲仍默认隐藏',
+      containsAll(['search', 'charts', 'recognition', 'channel', 'radio']),
+      reason: '搜索/排行榜/听歌识曲/频道/电台仍默认隐藏',
+    );
+    expect(
+      provider.allTabs.firstWhere((tab) => tab.id == 'radio').label,
+      '电台',
     );
   });
 

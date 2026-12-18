@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/services/accompany/accompany_source.dart';
 import '../../core/services/app_icon_service.dart';
+import '../../core/services/artwork_quality_gate.dart';
 import '../../core/services/audio_service_io.dart';
 import '../../core/services/spectrum_service.dart';
 import '../../core/services/volume_normalization_service.dart';
@@ -83,6 +84,7 @@ class SettingsRepository {
         throw StateError('还原设置失败：$key');
       }
     }
+    artwork400OnlyEnabled.value = false;
     if (Platform.isWindows) windowsSettingsResetRevision.value++;
   }
 
@@ -100,16 +102,6 @@ class SettingsRepository {
   static const String _keyQualityWifi = 'settings_default_quality_wifi';
   static const String _keyQualityMobile = 'settings_default_quality_mobile';
   static const String _keyCacheSize = 'settings_cache_size';
-  // 缓存上限（MB）：图片与歌曲各自独立配额，超限按最近使用时间淘汰。
-  // 旧的 _keyCacheSize 是历史预留键（默认 500，从未被读取过），不复用，
-  // 避免老版本「清除缓存」写入的 0 变成「上限 0」。
-  static const String _keyImageCacheCapMb = 'settings_image_cache_cap_mb';
-  static const String _keySongCacheCapMb = 'settings_song_cache_cap_mb';
-  static const int defaultImageCacheCapMb = 300;
-  static const int defaultSongCacheCapMb = 1024;
-  /// 最小档位为 0：表示**不使用该类缓存**（关闭后不再写入，已有缓存立即清空）。
-  static const int minCacheCapMb = 0;
-  static const int maxCacheCapMb = 8192;
   // 「启动时自动播放」三件套：总开关 / 播放内容 / 是否连带推起播放页。
   // 默认总开关关（不改启动行为）、播放内容为「继续上次播放」、推页开
   // （一旦用户主动开了总开关，意图就是「进 App 就在听」，直接落在播放页
@@ -231,6 +223,23 @@ class SettingsRepository {
   Future<void> setWindowsTwoPaneEnabled(bool enabled) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(windowsTwoPaneEnabledPreferenceKey, enabled);
+  }
+
+  /// Windows「窗口关闭行为」二选一：true = 缩到状态栏（隐藏窗口到托盘，
+  /// 仍可从托盘菜单退出），false = 直接退出（点关闭按钮即走完整退出序列，
+  /// 与托盘菜单「退出」同一语义）。默认 true：保持升级前行为不变。
+  static const String windowsCloseToTrayPreferenceKey =
+      'settings_windows_close_to_tray';
+
+  /// 是否「缩到状态栏」。未设置时默认 true。
+  Future<bool> getWindowsCloseToTrayEnabled() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(windowsCloseToTrayPreferenceKey) ?? true;
+  }
+
+  Future<void> setWindowsCloseToTrayEnabled(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(windowsCloseToTrayPreferenceKey, enabled);
   }
 
   /// 是否启用桌面外壳。未设置时默认 false（不使用新横屏界面）。
@@ -471,6 +480,24 @@ class SettingsRepository {
     await prefs.setBool(navBarScrollCollapsePreferenceKey, enabled);
   }
 
+  /// 主界面纵向滚动时播放条是否**下沉为悬浮胶囊**。**默认 true（开启）**。
+  ///
+  /// 与 [navBarScrollCollapsePreferenceKey] **互斥**：两者任一为真都会启用导航栏
+  /// 的滚动跟手收起，区别只在播放条是否变形为胶囊（见
+  /// `kMiniPlayerScrollSinkEnabled` 的说明）。
+  static const String miniPlayerScrollSinkPreferenceKey =
+      'settings_miniplayer_scroll_sink';
+
+  Future<bool> getMiniPlayerScrollSinkEnabled() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(miniPlayerScrollSinkPreferenceKey) ?? true;
+  }
+
+  Future<void> setMiniPlayerScrollSinkEnabled(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(miniPlayerScrollSinkPreferenceKey, enabled);
+  }
+
   /// 悬浮播放器折叠态停靠位（'left' | 'center' | 'right'）。
   /// null = 未设置（调用方按设备形态取默认：手机 center / Pad right）。
   static const String _keySecondaryPlayerDock =
@@ -601,36 +628,6 @@ class SettingsRepository {
   Future<void> setCacheSize(int sizeMb) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setInt(_keyCacheSize, sizeMb);
-  }
-
-  /// 图片缓存上限（MB）。未设置时用 [defaultImageCacheCapMb]；0 = 不使用图片缓存。
-  Future<int> getImageCacheCapMb() async {
-    final prefs = await SharedPreferences.getInstance();
-    return (prefs.getInt(_keyImageCacheCapMb) ?? defaultImageCacheCapMb)
-        .clamp(minCacheCapMb, maxCacheCapMb);
-  }
-
-  Future<void> setImageCacheCapMb(int sizeMb) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setInt(
-      _keyImageCacheCapMb,
-      sizeMb.clamp(minCacheCapMb, maxCacheCapMb),
-    );
-  }
-
-  /// 在线歌曲「边听边存」上限（MB）。未设置时用 [defaultSongCacheCapMb]；0 = 不使用歌曲缓存。
-  Future<int> getSongCacheCapMb() async {
-    final prefs = await SharedPreferences.getInstance();
-    return (prefs.getInt(_keySongCacheCapMb) ?? defaultSongCacheCapMb)
-        .clamp(minCacheCapMb, maxCacheCapMb);
-  }
-
-  Future<void> setSongCacheCapMb(int sizeMb) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setInt(
-      _keySongCacheCapMb,
-      sizeMb.clamp(minCacheCapMb, maxCacheCapMb),
-    );
   }
 
   Future<bool> getAutoPlay() async {
@@ -1117,7 +1114,9 @@ class SettingsRepository {
 
   Future<bool> getDesktopLyricAllowHorizontalMove() async {
     final prefs = await SharedPreferences.getInstance();
-    return prefs.getBool('settings_dl_allow_horizontal_move') ?? true;
+    // 安卓歌词窗默认居中且只允许纵向拖动；Windows 保留可自由横向摆放。
+    return prefs.getBool('settings_dl_allow_horizontal_move') ??
+        defaultTargetPlatform != TargetPlatform.android;
   }
 
   Future<void> setDesktopLyricAllowHorizontalMove(bool v) async {
@@ -2178,6 +2177,24 @@ class SettingsRepository {
     await prefs.setBool(_keyCoverSwipeSwitch, value);
   }
 
+  // ===== 播放页封面画质 =====
+  static const String _keyReduceArtworkQualityTo400 =
+      'settings_reduce_artwork_quality_400';
+
+  /// 是否把播放页高清封面降为 400x400；默认关闭（ready 后使用 1440 档）。
+  Future<bool> getReduceArtworkQualityTo400Enabled() async {
+    final prefs = await SharedPreferences.getInstance();
+    final value = prefs.getBool(_keyReduceArtworkQualityTo400) ?? false;
+    artwork400OnlyEnabled.value = value;
+    return value;
+  }
+
+  Future<void> setReduceArtworkQualityTo400Enabled(bool value) async {
+    artwork400OnlyEnabled.value = value;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keyReduceArtworkQualityTo400, value);
+  }
+
   // ===== MiniPlayer 滑动切歌 =====
   static const String _keyMiniPlayerSwipeSwitch =
       'settings_mini_player_swipe_switch';
@@ -2713,6 +2730,7 @@ class SettingsRepository {
   static const String _keyMcpGroupAppFeatures =
       'settings_mcp_group_app_features';
   static const String _keyMcpRequireConfirm = 'settings_mcp_require_confirm';
+  static const String _keyMcpNotifyOnCall = 'settings_mcp_notify_on_call';
   static const String _keyMcpTokenSecure = 'settings_mcp_token_secure';
   static const FlutterSecureStorage _mcpSecureStorage = FlutterSecureStorage();
 
@@ -2836,6 +2854,17 @@ class SettingsRepository {
   Future<void> setMcpRequireConfirm(bool v) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_keyMcpRequireConfirm, v);
+  }
+
+  /// MCP 调用结果是否发系统通知（Android 通知栏 / Windows 操作中心），默认 true。
+  Future<bool> getMcpNotifyOnCall() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_keyMcpNotifyOnCall) ?? true;
+  }
+
+  Future<void> setMcpNotifyOnCall(bool v) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keyMcpNotifyOnCall, v);
   }
 
   // ── 设置搜索「最近查看」 ──────────────────────────────────────────────

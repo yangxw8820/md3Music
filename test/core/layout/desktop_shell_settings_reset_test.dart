@@ -44,7 +44,7 @@ void main() {
             visibleTabs: const [],
             selectedIndex: 0,
             onDestinationSelected: (_) {},
-            pageBuilder: (_) => const SizedBox.shrink(),
+            pageBuilder: (_, _) => const SizedBox.shrink(),
             railDestinations: const [],
           ),
         ),

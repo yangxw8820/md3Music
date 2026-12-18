@@ -33,7 +33,7 @@ void main() {
         home: ResponsiveShell(
           visibleTabs: const [TabItem(id: 'favorites', label: '收藏')],
           selectedIndex: 0,
-          pageBuilder: (_) => Builder(
+          pageBuilder: (_, _) => Builder(
             builder: (context) => Scaffold(
               body: TextButton(
                 child: const Text('打开歌单'),

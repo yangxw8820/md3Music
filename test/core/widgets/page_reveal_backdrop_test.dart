@@ -9,6 +9,8 @@ import 'dart:ui' show lerpDouble;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:md3music/core/layout/responsive_layout.dart'
+    show kSecondaryPlayerEnabled;
 import 'package:md3music/core/widgets/page_reveal_backdrop.dart'
     show PageRevealBackdrop, kPageRevealScaleEnd, trustedScreenRadii;
 
@@ -30,10 +32,17 @@ class _CountingChildState extends State<_CountingChild> {
   }
 }
 
-Widget _host(Widget child, {bool reduceMotion = false}) {
+Widget _host(
+  Widget child, {
+  bool reduceMotion = false,
+  BorderRadius? cornerRadii,
+}) {
   return MaterialApp(
     home: MediaQuery(
-      data: MediaQueryData(disableAnimations: reduceMotion),
+      data: MediaQueryData(
+        disableAnimations: reduceMotion,
+        displayCornerRadii: cornerRadii,
+      ),
       child: Scaffold(body: child),
     ),
   );
@@ -69,9 +78,24 @@ void main() {
   });
 
   testWidgets('缩放线性跟随展开进度，外层按屏幕 r 角裁剪', (tester) async {
+    // 普通 miniplayer 形态：仅上两角按屏幕 r 角裁，下两角恒方角。
+    addTearDown(() => kSecondaryPlayerEnabled.value = false);
+    kSecondaryPlayerEnabled.value = false;
+    const reported = BorderRadius.only(
+      topLeft: Radius.circular(28),
+      topRight: Radius.circular(28),
+      bottomLeft: Radius.circular(28),
+      bottomRight: Radius.circular(28),
+    );
     final expansion = _expansion(0);
     await tester.pumpWidget(
-      _host(PageRevealBackdrop(expansion: expansion, child: _CountingChild(<int>[0]))),
+      _host(
+        PageRevealBackdrop(
+          expansion: expansion,
+          child: _CountingChild(<int>[0]),
+        ),
+        cornerRadii: reported,
+      ),
     );
 
     for (final p in <double>[0.5, 0.8, 1.0, 0.3]) {
@@ -88,27 +112,115 @@ void main() {
         closeTo(lerpDouble(1.0, kPageRevealScaleEnd, p)!, 1e-9),
         reason: '缩放应等于 lerp(1.0, $kPageRevealScaleEnd, $p)',
       );
-      // 裁剪在缩放外层（屏幕空间），只裁上两角（底边在屏幕内部，不裁）。
+      // 裁剪必须在**缩放层之内**：内容块四角缩进后，外层裁剪只能裁到屏幕角，
+    // 内容自身的角仍是直角（真机报障）。这里同时钉住层级关系。
       expect(
         find.descendant(
           of: find.byType(PageRevealBackdrop),
           matching: find.byType(ClipRRect),
         ),
         findsOneWidget,
-        reason: '缩放外层必须挂屏幕 r 角裁剪（仅上两角）',
       );
-      // 底两角必须是方角：内容区底边在屏幕内部（底栏/迷你条在下方），
-      // 按屏幕下缘 r 角裁会把列表底部裁出大弧（真机反馈）。
+      expect(
+        find.ancestor(
+          of: find.byType(ClipRRect),
+          matching: find.byType(Transform),
+        ),
+        findsWidgets,
+        reason: '裁剪必须在缩放层内侧，否则裁的是屏幕角而非内容块四角',
+      );
       final clip = tester.widget<ClipRRect>(
         find.descendant(
           of: find.byType(PageRevealBackdrop),
           matching: find.byType(ClipRRect),
         ),
       );
-      final bottom = (clip.borderRadius as BorderRadius);
-      expect(bottom.bottomLeft, Radius.zero);
-      expect(bottom.bottomRight, Radius.zero);
+      final radius = clip.borderRadius as BorderRadius;
+      // 内层半径按 1/scale 反除，视觉半径才等于设备 r 角。
+      expect(
+        radius.topLeft.x * scale,
+        closeTo(reported.topLeft.x, 1e-6),
+        reason: 'p=$p 上角视觉半径应适配设备 r 角',
+      );
+      expect(
+        radius.topRight.x * scale,
+        closeTo(reported.topRight.x, 1e-6),
+        reason: 'p=$p 上角视觉半径应适配设备 r 角',
+      );
+      // 底两角必须是方角：内容区底边在屏幕内部（底栏/迷你条在下方），
+      // 按屏幕下缘 r 角裁会把列表底部裁出大弧（真机反馈）。
+      expect(radius.bottomLeft, Radius.zero, reason: 'p=$p 下方两角必须方角');
+      expect(radius.bottomRight, Radius.zero, reason: 'p=$p 下方两角必须方角');
     }
+  });
+
+  testWidgets('悬浮 miniplayer 形态：下方两角也按设备 r 角裁', (tester) async {
+    // 悬浮形态（kSecondaryPlayerEnabled）：常驻条不存在、内容区底边落到屏幕
+    // 底缘，下方两角必须适配设备 r 角——普通形态「只裁上两角」的口径不适用。
+    addTearDown(() => kSecondaryPlayerEnabled.value = false);
+    kSecondaryPlayerEnabled.value = true;
+    const reported = BorderRadius.only(
+      topLeft: Radius.circular(28),
+      topRight: Radius.circular(28),
+      bottomLeft: Radius.circular(28),
+      bottomRight: Radius.circular(28),
+    );
+    final expansion = _expansion(0);
+    await tester.pumpWidget(
+      _host(
+        PageRevealBackdrop(
+          expansion: expansion,
+          child: _CountingChild(<int>[0]),
+        ),
+        cornerRadii: reported,
+      ),
+    );
+
+    for (final p in <double>[0.5, 1.0]) {
+      expansion.value = p;
+      await tester.pump();
+      final clip = tester.widget<ClipRRect>(
+        find.descendant(
+          of: find.byType(PageRevealBackdrop),
+          matching: find.byType(ClipRRect),
+        ),
+      );
+      final radius = clip.borderRadius as BorderRadius;
+      final double sc = lerpDouble(1.0, kPageRevealScaleEnd, p)!;
+      expect(
+        radius.topLeft.x * sc,
+        closeTo(reported.topLeft.x, 1e-6),
+        reason: 'p=$p 上角视觉半径',
+      );
+      expect(
+        radius.topRight.x * sc,
+        closeTo(reported.topRight.x, 1e-6),
+        reason: 'p=$p 上角视觉半径',
+      );
+      expect(
+        radius.bottomLeft.x * sc,
+        closeTo(reported.bottomLeft.x, 1e-6),
+        reason: 'p=$p 下角视觉半径应适配设备 r 角',
+      );
+      expect(
+        radius.bottomRight.x * sc,
+        closeTo(reported.bottomRight.x, 1e-6),
+        reason: 'p=$p 下角视觉半径应适配设备 r 角',
+      );
+    }
+
+    // 开关切回普通形态：下方两角立即回到方角（开关订阅生效）。
+    kSecondaryPlayerEnabled.value = false;
+    await tester.pump();
+    final clip = tester.widget<ClipRRect>(
+      find.descendant(
+        of: find.byType(PageRevealBackdrop),
+        matching: find.byType(ClipRRect),
+      ),
+    );
+    final radius = clip.borderRadius as BorderRadius;
+    expect(radius.bottomLeft, Radius.zero, reason: '切回普通形态下角应方角');
+    expect(radius.bottomRight, Radius.zero, reason: '切回普通形态下角应方角');
   });
 
   testWidgets('活页子树一次构建（性能口径）', (tester) async {

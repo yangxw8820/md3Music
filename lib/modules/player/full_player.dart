@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../../core/a11y/a11y_slider.dart';
 import '../../core/utils/lyric_timeline.dart';
 import 'dart:io' show Platform;
 import 'dart:math' as math;
@@ -213,6 +214,9 @@ class _FullPlayerState extends State<FullPlayer>
   String _derivedFilterPattern = '';
   bool _hasTranslation = false;
   bool _hasRoma = false;
+  /// 副行模式自动校正已应用的键（歌曲身份 + 翻译/罗马音能力）：只在换歌或
+  /// 能力变化时重算，同一首歌内用户长按选定的模式不被重新解析覆盖。
+  String _subLineModeSyncKey = '';
   bool _isLoadingLyrics = false;
 
   /// 歌词类提交的转场排队器：转场窗口内排队、落位后一次性应用（见 [LyricFlightBatcher]）。
@@ -2046,10 +2050,17 @@ class _FullPlayerState extends State<FullPlayer>
           _hasTranslation = parsedLyrics.any(
             (line) => line.translation != null && line.translation!.isNotEmpty,
           );
+          // 音译可用性同 AM 页口径：逐字音译存在时整行 roma 已被置空，
+          // 需按 hasWordPronunciation 兜底，否则这类歌的罗马音按钮整颗不显示。
           _hasRoma = parsedLyrics.any(
-            (line) => line.roma != null && line.roma!.isNotEmpty,
+            (line) =>
+                (line.roma != null && line.roma!.isNotEmpty) ||
+                line.hasWordPronunciation,
           );
         });
+        // 副行能力刷新后按当前歌曲校正显示模式：换歌、或翻译/罗马音的有无
+        // 发生变化时，按钮图标与副行内容自动跟随，不必用户再长按切换。
+        _syncSubLineModeToCapability(songId);
       });
     }
 
@@ -4893,7 +4904,8 @@ class _FullPlayerState extends State<FullPlayer>
                                     onChangeEnd: (value) =>
                                         current.apply(playerProvider, value, persist: true),
                                   )
-                                : M3ESlider(
+                                : A11ySlider(
+                                  semanticLabel: '音量',
                                     value: volume,
                                     // 不传 divisions = 无级调节（无节点）
                                     decoration: const M3ESliderDecoration(
@@ -5514,7 +5526,8 @@ class _FullPlayerState extends State<FullPlayer>
                             label: display.commentFontSize.toStringAsFixed(0),
                             onChanged: (v) => display.setCommentFontSize(v),
                           )
-                        : M3ESlider(
+                        : A11ySlider(
+                          semanticLabel: '评论字号',
                             value: display.commentFontSize,
                             min: 12.0,
                             max: 24.0,
@@ -5696,7 +5709,12 @@ class _FullPlayerState extends State<FullPlayer>
               final mode = _effectiveMd3DisplayMode(prefs);
               final on = prefs.showAuxiliary;
               return InkWell(
-                onTap: () => prefs.setShowAuxiliary(!on),
+                onTap: () {
+                  // 短按只切"显不显示"，**不动显示模式**：逐字罗马下关掉再打开
+                  // 仍是逐字罗马。模式与歌曲能力的对齐只在换歌/歌词加载完成时
+                  // 做一次（见 _syncSubLineModeToCapability），长按才是手动切换。
+                  prefs.setShowAuxiliary(!on);
+                },
                 onLongPress: _switchMd3LyricSubLineMode,
                 customBorder: const CircleBorder(),
                 child: SizedBox(
@@ -5723,6 +5741,20 @@ class _FullPlayerState extends State<FullPlayer>
     );
   }
 
+  /// 按当前歌曲的副行能力自动校正显示模式（翻译 / 罗马音）。
+  ///
+  /// 只在「换歌」或「翻译 / 罗马音有无变化」时执行一次：同一首歌内用户长按
+  /// 选定的模式保持不动，后续补包重新解析不会把用户的选择顶掉。
+  void _syncSubLineModeToCapability(String songId) {
+    final key = '$songId|$_hasTranslation|$_hasRoma';
+    if (key == _subLineModeSyncKey) return;
+    _subLineModeSyncKey = key;
+    Md3LyricPreferences.instance.syncDisplayModeToCapability(
+      hasTranslation: _hasTranslation,
+      hasRoma: _hasRoma,
+    );
+  }
+
   Md3LyricDisplayMode _effectiveMd3DisplayMode(Md3LyricPreferences prefs) {
     final preferred = prefs.displayMode;
     if (preferred == Md3LyricDisplayMode.translation && _hasTranslation) {
@@ -5731,9 +5763,11 @@ class _FullPlayerState extends State<FullPlayer>
     if (preferred == Md3LyricDisplayMode.roma && _hasRoma) {
       return preferred;
     }
-    return _hasTranslation
-        ? Md3LyricDisplayMode.translation
-        : Md3LyricDisplayMode.roma;
+    // 兜底：模式与当前歌曲能力不符时的安全值（两者都没有 → 翻译）。
+    return prefs.resolveDisplayMode(
+      hasTranslation: _hasTranslation,
+      hasRoma: _hasRoma,
+    );
   }
 
   void _switchMd3LyricSubLineMode() {

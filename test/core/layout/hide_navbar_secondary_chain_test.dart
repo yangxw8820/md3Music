@@ -265,7 +265,7 @@ class _ChainHostState extends State<_ChainHost> {
               widget.secondaryReports?.add(secondary);
               if (mounted) setState(() => _secondaryPageOnTop = secondary);
             },
-            pageBuilder: (_) => Scaffold(
+            pageBuilder: (_, _) => Scaffold(
               body: Center(
                 child: Builder(
                   builder: (context) => TextButton(

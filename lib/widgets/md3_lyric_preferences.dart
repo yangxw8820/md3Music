@@ -241,6 +241,37 @@ class Md3LyricPreferences extends ChangeNotifier {
     await prefs.setString(_keyDisplayMode, mode.name);
   }
 
+  /// 按当前歌曲的副歌词数据能力解析「应当显示哪一种」。口径与 AM 播放页一致：
+  ///
+  /// - 翻译、罗马音都有 → 翻译（默认）
+  /// - 只有罗马音（粤语/纯音译歌常见）→ 罗马音
+  /// - 只有翻译，或两者都没有 → 翻译
+  Md3LyricDisplayMode resolveDisplayMode({
+    required bool hasTranslation,
+    required bool hasRoma,
+  }) {
+    if (hasTranslation) return Md3LyricDisplayMode.translation;
+    if (hasRoma) return Md3LyricDisplayMode.roma;
+    return Md3LyricDisplayMode.translation;
+  }
+
+  /// 切歌/歌词加载完成后，按当前歌曲能力自动校正 [displayMode]。
+  ///
+  /// 只校正「显示哪一种」，**不动** [showAuxiliary] 开关态：模式始终对齐这
+  /// 首歌实际有的副行数据——只有音译就保持音译，两者都有才用默认翻译；
+  /// 开关关着也不强行改成翻译，避免音译-only 的歌关闭后图标指向不存在的翻译。
+  Future<void> syncDisplayModeToCapability({
+    required bool hasTranslation,
+    required bool hasRoma,
+  }) async {
+    final target = resolveDisplayMode(
+      hasTranslation: hasTranslation,
+      hasRoma: hasRoma,
+    );
+    if (_displayMode == target) return;
+    await setDisplayMode(target);
+  }
+
   /// 设置自定义字体文件路径并立即尝试加载注册。
   Future<void> setCustomFontPath(String? path) async {
     if (_customFontPath == path) return;

@@ -770,7 +770,21 @@ class _MiniPlayerState extends State<MiniPlayer>
         onPointerMove: _onRawMove,
         onPointerUp: _onRawUp,
         onPointerCancel: _onRawCancel,
-        child: GestureDetector(
+        // a11y: 本条在普通构建里是裸 GestureDetector——只有 tap 动作、没有
+        // button 角色也没有任何提示，TalkBack 用户摸不到入口（讨论区 #278）。
+        // 这里只补「角色 + 提示」，**刻意不写 label、不写 onTap**：
+        // - label 交给子树 `PlayerBarText`（歌名/歌手）自动合并上来，另写一遍会双重播报；
+        // - onTap 由内层 GestureDetector 提供，另加会与它动作冲突
+        //   （semantics.dart 的兼容判定），把一条拆成两个读屏停点。
+        // gesture 子树会自然把「歌名 歌手」合并进这个节点，读出来是
+        // 「<歌名> <歌手>，按钮，打开播放页」。
+        child: Semantics(
+          // container: 本节点要独立成一个读屏停点（底部栏入口）。
+          // 不加时它会与父级内容合并，实测底部栏在无障碍树里整个消失。
+          container: true,
+          button: true,
+          hint: '打开播放页',
+          child: GestureDetector(
           // 点击展开 FullPlayer（栈顶已有播放器路由时不重复 push）
           onTap: () {
             // 上滑展开识别后（含 up 后 sweep 阶段）不响应点击
@@ -826,6 +840,7 @@ class _MiniPlayerState extends State<MiniPlayer>
               );
             },
           ),
+        ),
         ),
       ),
     );

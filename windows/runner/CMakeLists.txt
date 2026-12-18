@@ -8,13 +8,13 @@ project(runner LANGUAGES CXX)
 # Any new source files that you add to the application should be added here.
 add_executable(${BINARY_NAME} WIN32
   "flutter_window.cpp"
-  "desktop_toast.cpp"
   "floating_lyric_window.cpp"
   "media_controls.cpp"
   "spectrum_capture.cpp"
   "audio_input_devices.cpp"
   "taskbar_controls.cpp"
   "window_placement.cpp"
+  "video_hardware_decoder.cpp"
   "main.cpp"
   "utils.cpp"
   "win32_window.cpp"
@@ -57,6 +57,11 @@ target_link_libraries(${BINARY_NAME} PRIVATE "advapi32.lib")
 target_link_libraries(${BINARY_NAME} PRIVATE "shell32.lib")
 # main.cpp 给开始菜单快捷方式写 PKEY_AppUserModel_ID 属性（SMTC 应用身份）
 target_link_libraries(${BINARY_NAME} PRIVATE "propsys.lib")
+# 视频壁纸硬解能力探测（video_hardware_decoder.cpp）：走 D3D11
+# ID3D11VideoDevice::GetVideoDecoderProfile 问 GPU 驱动要硬解 profile 清单
+# （MFTEnumEx + MFT_ENUM_FLAG_HARDWARE 在本机实测对 H.264/HEVC/AV1 全部
+# 返回 count=0，因为系统硬解 MFT 不带该标记，不能拿来做判据）。
+target_link_libraries(${BINARY_NAME} PRIVATE "d3d11.lib" "dxgi.lib")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
 # Run the Flutter tool portions of the build. This must not be removed.

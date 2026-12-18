@@ -49,7 +49,9 @@ class DesktopShell extends StatefulWidget {
   final ValueChanged<int> onDestinationSelected;
 
   /// 由 tabId 构建该 Tab 的根页面（复用 `_MainLayout._buildPageForTab`）。
-  final Widget Function(String tabId) pageBuilder;
+  /// 第二参 activationCount = 该 tab 被切到的次数（issue #279）：壳层递增后
+  /// 传给 `ContentEntrance.replayToken`，让切回已保活的 tab 也重播入场动画。
+  final Widget Function(String tabId, int activationCount) pageBuilder;
 
   /// 复用主布局的 rail 目标（图标 + 文字），侧栏据此渲染，零新增映射。
   final List<NavigationRailDestination> railDestinations;
@@ -102,6 +104,11 @@ class DesktopShellState extends State<DesktopShell> {
 
   /// 已访问过的 Tab（首次访问才构建其 Navigator，之后 IndexedStack 保活）。
   final Set<String> _visited = {};
+
+  /// 各 tab 被切到的次数（issue #279）：每次切到该 tab 递增，作为
+  /// `ContentEntrance.replayToken` 传入 pageBuilder —— IndexedStack 保活让已
+  /// 访问过的 tab 不再重建，令牌变化才让入场动画在每次切回时重播。
+  final Map<String, int> _activationCounters = {};
 
   double _sidebarWidth = _kDefaultSidebar;
   int _sidebarWidthLoadVersion = 0;
@@ -185,6 +192,12 @@ class DesktopShellState extends State<DesktopShell> {
         });
       }
       _markVisited();
+      // 切 tab：递增新 tab 的入场重播令牌（见 [_activationCounters]）。
+      final entering = widget.visibleTabs;
+      final inIdx = widget.selectedIndex.clamp(0, entering.length - 1);
+      final enteringId = entering[inIdx].id;
+      _activationCounters[enteringId] =
+          (_activationCounters[enteringId] ?? 0) + 1;
     }
   }
 
@@ -381,7 +394,12 @@ class DesktopShellState extends State<DesktopShell> {
               // 由外壳注入的 key 驱动返回键，前进历史观察者刷新可用态并记录
               // 前进历史（供侧键「前进」）。
               ? DesktopTwoPane(
-                  master: widget.pageBuilder(tabId),
+                  // 入场重播令牌（issue #279）：切 tab 时壳层递增，切回已保活
+                  // 的 tab 也重播入场动画。
+                  master: widget.pageBuilder(
+                    tabId,
+                    _activationCounters[tabId] ?? 0,
+                  ),
                   detailKey: _detailKey(tabId),
                   history: _forwardHistory(tabId),
                   detailObservers: [
@@ -391,7 +409,10 @@ class DesktopShellState extends State<DesktopShell> {
                     ),
                   ],
                 )
-              : widget.pageBuilder(tabId),
+              : widget.pageBuilder(
+                  tabId,
+                  _activationCounters[tabId] ?? 0,
+                ),
         ),
       ),
     );

@@ -53,6 +53,16 @@ void main() {
       expect(touching.totalInk, 25);
     });
 
+    test('totalUnmergedInk 保留合并前的逐段长度之和（_sweepPhase 分母同口径）', () {
+      final path = LyricSweepPath(<LyricInkSpan>[
+        const LyricInkSpan(0, 10),
+        const LyricInkSpan(5, 20), // 与上一段重叠 5px
+        const LyricInkSpan(30, 40),
+      ]);
+      expect(path.totalInk, 30); // 合并后 0~20 + 30~40
+      expect(path.totalUnmergedInk, 35); // 10 + 15 + 10
+    });
+
     test('乱序输入按 start 排序后再合并', () {
       final path = LyricSweepPath(<LyricInkSpan>[
         const LyricInkSpan(50, 70),

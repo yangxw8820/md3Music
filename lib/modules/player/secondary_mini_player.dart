@@ -17,6 +17,7 @@ import '../../core/layout/bottom_chrome_dimens.dart';
 import '../../core/layout/bottom_chrome_scope.dart';
 import '../../core/layout/bottom_chrome_sink.dart';
 import '../../core/layout/glass_dock_raise.dart';
+import '../../core/layout/glass_sink_row.dart';
 import '../../core/layout/glass_wide_row.dart';
 import '../../core/layout/display_space.dart';
 import '../../core/layout/ime_collapse.dart';
@@ -157,6 +158,8 @@ class _SecondaryMiniPlayerHostState extends State<SecondaryMiniPlayerHost> {
         kLiquidGlassEnabled,
         // 自定义档拖动参数即时生效；标准 / 极致档下该值被 glassPillStyleOf 忽略。
         kGlassStyleOverrides,
+        // 「播放条下沉」开关：胶囊槽位的 dockRaise 读的是它的快照，切换时靠这里重建。
+        kMiniPlayerScrollSinkEnabled,
       ]),
       builder: (context, child) {
         // 沉浸态（封面流横屏全屏浏览）：不渲染任何播放器，保持全屏无遮挡
@@ -340,6 +343,11 @@ class _SecondaryMiniPlayerHostState extends State<SecondaryMiniPlayerHost> {
                   !slot.wide)
               ? _kReservedBottom
               : 0.0;
+          // 玻璃态竖屏的**左右内缩**：静止 16dp（= 卡片原本的 `Padding(16,0,16,12)`
+          // 横向那一份，玻璃态改由宿主给出、卡片那一层清零），上划下沉时随滚动
+          // 进度内收到两颗圆钮之间（见 `glass_sink_row.dart`）。只读**滚动**那
+          // 一位，进二级页的路由转场不得把胶囊收窄。
+          final double sinkInset = _sinkInsetOf(context);
           final content = Stack(
             children: [
               Positioned.fill(
@@ -356,7 +364,8 @@ class _SecondaryMiniPlayerHostState extends State<SecondaryMiniPlayerHost> {
               // 精确落位：左缘 + 宽 + 底距，Dock 收起后胶囊保持两侧 16dp 内缩、
               // 底边与 Dock 药丸齐平。**不要用 `slot.row` 判** —— 它在收起进度
               // 到 1 时翻 false，据此切回全宽会让末帧左右各硬跳 16dp。
-              // 其余形态（竖屏 / 非玻璃）维持原「全宽 + 抬升」口径，逐值不变。
+              // 竖屏玻璃：左右取 [sinkInset]（静止 16dp / 下沉时内收到圆钮之间），
+              // 底距照旧取槽位；非玻璃维持原「全宽 + 抬升」口径，逐值不变。
               // 底距分两种口径 ——
               // - **玻璃态**：一律取槽位的 `bottomOffset`（= Dock 抬升与静止下限
               //   取大，见 `resolveGlassCapsuleSlot`）。玻璃态清空了胶囊的
@@ -366,8 +375,8 @@ class _SecondaryMiniPlayerHostState extends State<SecondaryMiniPlayerHost> {
               // - **非玻璃**：维持旧的 `_dockRaiseOf`（恒 0），净空仍由胶囊自己的
               //   `SafeArea` 负责 —— 逐值不变，不要顺手统一。
               Positioned(
-                left: slot.wide ? slot.left : 0.0,
-                right: slot.wide ? null : 0.0,
+                left: slot.wide ? slot.left : (glassShell ? sinkInset : 0.0),
+                right: slot.wide ? null : (glassShell ? sinkInset : 0.0),
                 width: slot.wide ? slot.width : null,
                 bottom: glassShell ? slot.bottomOffset : _dockRaiseOf(context),
                 // 玻璃态（横屏同排 / Pad / 二级路由）一律把胶囊读到的
@@ -406,12 +415,39 @@ class _SecondaryMiniPlayerHostState extends State<SecondaryMiniPlayerHost> {
     );
   }
 
-  /// 堆叠形态下胶囊的底部抬升量（旧口径，随 Dock 收起进度连续衰减）。
-  double _dockRaiseOf(BuildContext context) => resolveGlassDockRaise(
-    glassShell: kLiquidGlassSupported && kLiquidGlassEnabled.value,
-    chromeCollapse: BottomChromeScope.chromeCollapseOf(context),
-    dockSlotHeight: glassDockSlotHeight,
-  );
+  /// 胶囊**左右内缩**（dp）：玻璃态由宿主接管（静止 16dp），上划下沉时内收到
+  /// 补位圆钮之间。
+  ///
+  /// 只读**滚动**那一位 —— 进二级页的路由转场不得把胶囊收窄（见
+  /// `glass_sink_row.dart` 的硬约束 1）。**不看「播放条下沉」开关**：只要玻璃下
+  /// 真的发生了滚动收起（旧开关也能触发），Dock 就已让位，胶囊必须收进去。
+  /// 非玻璃恒 0：横向内边距仍由卡片自己的 `Padding(16, 0, 16, 12)` 给出。
+  double _sinkInsetOf(BuildContext context) {
+    final bool glass = kLiquidGlassSupported && kLiquidGlassEnabled.value;
+    if (!glass) return 0.0;
+    final double scroll =
+        BottomChromeScope.collapseStateOf(context).scrollAnimation?.value ?? 0.0;
+    return resolveGlassSinkCapsuleInset(scroll);
+  }
+
+  /// 堆叠形态下胶囊的底部抬升量（随 Dock 收起进度连续衰减）。
+  ///
+  /// **非玻璃恒 0**：没有 Dock 可让位，也不读「播放条下沉」开关（该开关只在
+  /// 液态玻璃下可用）。
+  ///
+  /// **玻璃态一律用合并进度**（路由转场 ∨ 滚动跟手，逐帧取大）：胶囊跟随的是
+  /// 「Dock 到底收起了多少」，不是「哪个开关触发的」。曾按 `sinkEnabled` 二选一，
+  /// 结果两开关互斥时（用户开着旧的「滚动时收起导航栏」→ 新开关被置假）Dock 照常
+  /// 沉下去、胶囊却停在原位，屏幕底部空出一大块（2026-12-11 报障）。
+  double _dockRaiseOf(BuildContext context) {
+    final bool glass = kLiquidGlassSupported && kLiquidGlassEnabled.value;
+    if (!glass) return 0.0;
+    return resolveGlassDockRaise(
+      glassShell: true,
+      chromeCollapse: BottomChromeScope.chromeCollapseOf(context),
+      dockSlotHeight: glassDockSlotHeight,
+    );
+  }
 
   /// 求悬浮胶囊当前的槽位几何（同排 / 堆叠同一表达式，见 glass_wide_row.dart）。
   ///
@@ -1288,9 +1324,13 @@ class _SecondaryMiniPlayerState extends State<SecondaryMiniPlayer>
           // 宽屏同排（玻璃 + 宽 > 高）：横向位置与底距已由宿主的槽位
           // （[resolveGlassCapsuleSlot]）精确给出，卡片这一层必须**不再**
           // 叠内缩，否则胶囊会比槽位窄 32dp、底边再抬 12dp，和 Dock 对不齐。
-          // 竖屏 / 非玻璃保持原 padding，逐值不变。
+          // 竖屏玻璃：左右内缩改由宿主 `Positioned` 给出（静止 16dp、上划下沉时
+          // 内收到圆钮之间），这里同样清零横向那份，避免双份内缩；
+          // 竖屏非玻璃保持原 padding，逐值不变。
           padding: glassWideRowActive(MediaQuery.sizeOf(context))
               ? EdgeInsets.zero
+              : (kLiquidGlassSupported && kLiquidGlassEnabled.value)
+              ? const EdgeInsets.fromLTRB(0, 0, 0, 12)
               : const EdgeInsets.fromLTRB(16, 0, 16, 12),
           child: LayoutBuilder(
             builder: (context, constraints) {
@@ -1849,14 +1889,45 @@ class _SecondaryMiniPlayerState extends State<SecondaryMiniPlayer>
               miniLineAlign: Alignment.center,
             ),
           ),
-          // 桌面歌词按钮（全平台）：与常驻条共用 [PlayerBarLyricButton]，
-          // 点击走 toggleDesktopLyricFromBar（同步通知栏状态）。悬浮胶囊此前
-          // 被排除（「常驻条有、胶囊无」），现按需求补齐，且不设平台门控。
-          const PlayerBarLyricButton(opacity: 1.0, widthFactor: 1.0),
-          // 播放控制与常驻条、交叉过渡浮层共用 [PlayerBarTransport]。
-          PlayerBarTransport(player: player),
+          // 桌面歌词 + 播放控制：上划下沉过阈值后收成「只留播放按钮」（见
+          // `glass_sink_row.dart`）。两套实例一次造好、跨形变帧保持稳定，
+          // 切换时只重建这一小块；不随滚动进度逐帧重排（`_expandedRow` 的
+          // 性能口径见方法注释）。
+          _sinkTransport(context, player),
         ],
       ),
+    );
+  }
+
+  /// 展开态右侧的按钮组：常态 = 桌面歌词 + 播放/暂停 + 下一首；
+  /// 上划下沉过阈值后只剩播放/暂停。
+  ///
+  /// 由**滚动**那一位进度驱动（二值切换，不逐帧重排）：进二级页的路由转场
+  /// 不得触发（见 `glass_sink_row.dart` 的硬约束 1）；无 scope 祖先（二级路由）
+  /// 读不到滚动源，恒为常态。
+  Widget _sinkTransport(BuildContext context, PlayerProvider player) {
+    final Widget full = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        // 桌面歌词按钮（全平台）：与常驻条共用 [PlayerBarLyricButton]，
+        // 点击走 toggleDesktopLyricFromBar（同步通知栏状态）。
+        const PlayerBarLyricButton(opacity: 1.0, widthFactor: 1.0),
+        // 播放控制与常驻条、交叉过渡浮层共用 [PlayerBarTransport]。
+        PlayerBarTransport(player: player),
+      ],
+    );
+    final ValueListenable<double>? scroll =
+        BottomChromeScope.collapseStateOf(context).scrollAnimation;
+    // 非玻璃恒为常态：非玻璃的滚动收起是旧开关的底栏收起，胶囊形态不变。
+    // 玻璃态**不看「播放条下沉」开关** —— 只要 Dock 真被滚动收走，按钮组就该收，
+    // 否则留下一条没有导航入口、还挤满按钮的胶囊。
+    final bool sinkOn = kLiquidGlassSupported && kLiquidGlassEnabled.value;
+    if (scroll == null || !sinkOn) return full;
+    final Widget compact = PlayerBarTransport(player: player, showNext: false);
+    return ValueListenableBuilder<double>(
+      valueListenable: scroll,
+      builder: (context, t, _) =>
+          resolveGlassSinkCompactTransport(t) ? compact : full,
     );
   }
 

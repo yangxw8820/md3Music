@@ -40,6 +40,7 @@ class DiscoverSectionConfig {
   const DiscoverSectionConfig({
     this.order = DiscoverSection.values,
     this.hidden = const {},
+    this.cardUi = false,
   });
 
   /// 全平台默认五个区块全部显示（新档案与「重置」），已保存过配置的用户不受影响。
@@ -50,6 +51,10 @@ class DiscoverSectionConfig {
   static const preferenceKey = 'settings_discover_sections';
   final List<DiscoverSection> order;
   final Set<DiscoverSection> hidden;
+
+  /// 「卡片发现UI」：推荐区（每日推荐 / 新歌速递 / 新碟上架 / 刷歌推荐）
+  /// 用大卡片轮播；关闭时为原来的列表展示（歌曲行 / 小封面专辑网格）。
+  final bool cardUi;
 
   List<DiscoverSection> get visible =>
       order.where((section) => !hidden.contains(section)).toList();
@@ -74,7 +79,10 @@ class DiscoverSectionConfig {
           if (byId[id] != null) byId[id]!,
       };
       return DiscoverSectionConfig(
-        order: List.unmodifiable(order), hidden: Set.unmodifiable(hidden));
+        order: List.unmodifiable(order),
+        hidden: Set.unmodifiable(hidden),
+        cardUi: data['cardUi'] == true,
+      );
     } catch (_) {
       return platformDefaults();
     }
@@ -85,6 +93,7 @@ class DiscoverSectionConfig {
     final saved = await prefs.setString(preferenceKey, jsonEncode({
       'order': order.map((section) => section.name).toList(),
       'hidden': hidden.map((section) => section.name).toList(),
+      'cardUi': cardUi,
     }));
     if (!saved) throw StateError('保存发现页布局失败');
   }
@@ -92,8 +101,12 @@ class DiscoverSectionConfig {
   DiscoverSectionConfig toggle(DiscoverSection section) {
     final next = {...hidden};
     if (!next.remove(section)) next.add(section);
-    return DiscoverSectionConfig(order: order, hidden: Set.unmodifiable(next));
+    return DiscoverSectionConfig(
+      order: order, hidden: Set.unmodifiable(next), cardUi: cardUi);
   }
+
+  DiscoverSectionConfig withCardUi(bool value) =>
+      DiscoverSectionConfig(order: order, hidden: hidden, cardUi: value);
 
   /// 与现成的 M3E / TV 排序组件使用相同下标语义，向下拖动时 newIndex 含 +1。
   DiscoverSectionConfig reorder(int oldIndex, int newIndex) {
@@ -101,7 +114,8 @@ class DiscoverSectionConfig {
     final next = [...order];
     final section = next.removeAt(oldIndex);
     next.insert(newIndex > oldIndex ? newIndex - 1 : newIndex, section);
-    return DiscoverSectionConfig(order: List.unmodifiable(next), hidden: hidden);
+    return DiscoverSectionConfig(
+      order: List.unmodifiable(next), hidden: hidden, cardUi: cardUi);
   }
 }
 
@@ -229,6 +243,30 @@ class _DiscoverSectionManagerState extends State<DiscoverSectionManager> {
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
         child: Text('拖拽排序，开关控制发现页区块是否显示；私人 FM 始终占整行',
             style: Theme.of(context).textTheme.bodySmall?.copyWith(color: cs.onSurfaceVariant)),
+      ),
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        child: Builder(builder: (context) {
+          final row = ListTile(
+            key: const ValueKey('discover-manager-card-ui'),
+            leading: Icon(
+              Icons.dashboard_customize_outlined,
+              color: _config.cardUi ? cs.primary : cs.onSurfaceVariant,
+            ),
+            title: const Text('卡片发现UI'),
+            subtitle: const Text('推荐区使用大卡片；关闭为列表展示'),
+            trailing: AppSwitch(
+              value: _config.cardUi,
+              onChanged: (value) => _apply(_config.withCardUi(value)),
+            ),
+          );
+          if (!kTvBuild) return row;
+          return TvCardFocus(
+            onSelect: () => _apply(_config.withCardUi(!_config.cardUi)),
+            debugLabel: 'discover-card-ui',
+            child: row,
+          );
+        }),
       ),
       Expanded(child: M3EReorderableDismissibleList(
         listPadding: const EdgeInsets.symmetric(horizontal: 8),

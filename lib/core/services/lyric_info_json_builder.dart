@@ -13,6 +13,8 @@ library;
 
 import 'package:md3music/widgets/apple_lyrics/models/lyric_line.dart';
 
+import '../utils/lyric_pronunciation.dart';
+
 /// 毫秒 → LRC 行级时间标签 [mm:ss.xxx]
 String lrcTagMs(int ms) {
   final m = ms ~/ 60000;
@@ -119,8 +121,10 @@ String buildPlainTranslationLrc(List<LyricLine> lines) {
 String buildPlainRomaLrc(List<LyricLine> lines) {
   final buf = StringBuffer();
   for (final line in lines) {
-    final r = line.roma;
-    if (r != null && r.isNotEmpty) {
+    // 取「整行读音」而非直接读 roma：逐字音译歌的 roma 已置空（去重），
+    // 直接读会让导出/外发的 roma lane 整条缺失。
+    final r = LyricPronunciation.lineReading(line);
+    if (r.isNotEmpty) {
       buf
         ..write(lrcTagMs(line.startTime))
         ..write(r)

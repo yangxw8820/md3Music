@@ -87,7 +87,7 @@ void main() {
                   label: Text('搜索'),
                 ),
               ],
-              pageBuilder: (_) => sourcePage(),
+              pageBuilder: (_, _) => sourcePage(),
             ),
           ),
         ),
