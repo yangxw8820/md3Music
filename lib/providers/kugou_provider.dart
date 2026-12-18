@@ -4,16 +4,20 @@ import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 
 import '../data/models/album.dart';
 import '../data/models/artist.dart';
+import '../data/models/discover_concept.dart';
 import '../data/models/kugou_account.dart';
 import '../data/models/playlist.dart';
 import '../data/models/song.dart';
 import '../data/repositories/home_discover_progress_store.dart';
+import '../data/repositories/lyric_selection_repository.dart';
 import '../data/repositories/settings_repository.dart';
 import '../core/services/listening_grade_service.dart';
 import '../services/kugou_api/kugou_api_client.dart';
+import '../services/kugou_api/lyric_candidate.dart';
 import '../services/kugou_api/lyric_lookup_result.dart';
 import '../services/kugou_api/kugou_models.dart';
 import 'lyric_request_lifecycle.dart';
+import 'lyric_selection_controller.dart';
 
 /// 待处理的二次安全验证请求（签到/登录遇 error_code=20028 时产生）。
 /// UI 层监听 [KugouProvider.pendingVerifyCaptcha]，弹出腾讯滑块验证码，
@@ -177,6 +181,21 @@ class KugouProvider extends ChangeNotifier {
   final Set<String> _newSongSeen = <String>{};
   static const int newSongPageSize = 30;
 
+  // ==================== 概念新歌速递（/newsong/recommend） ====================
+  //
+  // 与标准版 /top/song 不同：这是批次流，没有页码，续拉靠 data.session（或首曲
+  // songid）+ 已展示 songid 去重。seen 仍是本地去重兜底，键用 albumAudioId，
+  // 空值回落到 hash（与标准版新歌榜「空 hash 保留、不拿它当键」同一纪律）。
+  List<KugouSongDetail> _conceptNewSongs = [];
+  String? _conceptNewsongSession;
+  bool _conceptNewsongHasMore = true;
+  bool _conceptNewsongLoadingMore = false;
+  final Set<String> _conceptNewsongSeen = <String>{};
+
+  // ==================== 概念发现卡片（/discovery/card/recommend） ====================
+  List<DiscoverCard> _discoverCards = [];
+  bool _discoverCardsLoading = false;
+
   KugouPlaylist? _playlistDetail;
   KugouArtistDetail? _artistDetail;
   KugouAlbumDetail? _albumDetail;
@@ -185,6 +204,17 @@ class KugouProvider extends ChangeNotifier {
   KugouLyric? _lyric;
   String? _lyricSongId;
   int _lyricRequestGeneration = 0;
+
+  /// 当前这份歌词来自哪个候选版本（`id:accesskey`）。
+  ///
+  /// 歌词源面板用它标出「当前版本」；为空表示还没取得或来自非候选路径。
+  String? _lyricCandidateKey;
+
+  /// 当前歌词身份对应的候选列表缓存（键 = 身份 + 查询条件 + man）。
+  ///
+  /// 面板反复打开时不再重复搜索；用户点「重新匹配」或切换版本时失效。
+  final Map<String, List<LyricCandidate>> _lyricCandidateCache = {};
+  static const int _lyricCandidateCacheLimit = 8;
   // 歌词 LRU 仅保存有效歌词；typed API 已能区分 notFound 与失败，
   // 但有限TTL负缓存尚未落地，因此当前不缓存无歌词结果。
   // 播放页 / 桌面歌词链路 / Lyricon 三通道共享，命中不再发网络请求
@@ -416,6 +446,10 @@ class KugouProvider extends ChangeNotifier {
   List<KugouAlbumBrief> get topAlbums => _topAlbums;
   List<KugouSongDetail> get newSongs => _newSongs;
   bool get newSongHasMore => _newSongHasMore;
+  List<KugouSongDetail> get conceptNewSongs => _conceptNewSongs;
+  bool get conceptNewSongHasMore => _conceptNewsongHasMore;
+  List<DiscoverCard> get discoverCards => _discoverCards;
+  bool get discoverCardsLoading => _discoverCardsLoading;
   KugouUserVipDetail? get vipInfo => _vipInfo;
   KugouGradeInfo? get gradeInfo => _gradeInfo;
   KugouUserPreference? get userPreference => _userPreference;
@@ -687,6 +721,12 @@ class KugouProvider extends ChangeNotifier {
     _newSongSeen.clear();
     _newSongPage = 0;
     _newSongHasMore = true;
+    // 概念新区块同样整组回到「未取过」：session 锚点与 seen 都是本页态。
+    _conceptNewSongs = [];
+    _conceptNewsongSeen.clear();
+    _conceptNewsongSession = null;
+    _conceptNewsongHasMore = true;
+    _discoverCards = [];
     _yuekuBanner = null;
     _themeMusicData = null;
     _sceneData = null;
@@ -978,6 +1018,9 @@ class KugouProvider extends ChangeNotifier {
     String fmt = 'lrc',
     String? localIdentity,
     bool forceRefresh = false,
+    int? durationMs,
+    String? albumAudioId,
+    LyricCandidate? candidate,
     void Function(KugouLyric lyric)? onProgress,
   }) async => (await getLyricResult(
     hash,
@@ -985,25 +1028,40 @@ class KugouProvider extends ChangeNotifier {
     fmt: fmt,
     localIdentity: localIdentity,
     forceRefresh: forceRefresh,
+    durationMs: durationMs,
+    albumAudioId: albumAudioId,
+    candidate: candidate,
     onProgress: onProgress,
   )).lyric;
 
+  /// 取歌词。
+  ///
+  /// [candidate] 为调用方明确指定的版本（歌词源面板「应用」用）；为空时读
+  /// 单曲手动选择记忆，都没有才走自动择优（`man=no` 官方默认命中）。
+  /// [durationMs] / [albumAudioId] 参与匹配，能显著提高同名版本命中准确度。
   Future<LyricLookupResult> getLyricResult(
     String hash, {
     String? songName,
     String fmt = 'lrc',
     String? localIdentity,
     bool forceRefresh = false,
+    int? durationMs,
+    String? albumAudioId,
+    LyricCandidate? candidate,
     void Function(KugouLyric lyric)? onProgress,
   }) async {
     // 本地歌曲优先以路径作为身份；没有路径时退回 songName，避免所有空 hash 共用一个键。
     final trackKey = hash.isEmpty
         ? 'local_${localIdentity ?? songName ?? ''}'
         : hash.toLowerCase();
+
+    // 手动选择的版本优先于自动择优；读不到记忆（仓库未加载/无记录）时返回 null。
+    final selectedCandidate = candidate ?? await _manualCandidateFor(trackKey);
     final requestKey = LyricRequestKey.forRequest(
       identity: trackKey,
       format: fmt,
       songName: songName,
+      candidateKey: selectedCandidate?.key,
     );
     final requestGeneration = ++_lyricRequestGeneration;
     final clock = Stopwatch()..start();
@@ -1031,6 +1089,7 @@ class KugouProvider extends ChangeNotifier {
           return const LyricLookupResult.canceled();
         }
         _lyric = cached;
+        _lyricCandidateKey = selectedCandidate?.key;
         _error = null;
         notifyListeners();
         return LyricLookupResult.found(cached);
@@ -1075,7 +1134,13 @@ class KugouProvider extends ChangeNotifier {
           }
         }
         if (restored != null) return LyricLookupResult.found(restored);
-        return _apiClient.getLyricResult(hash, songName: songName, fmt: fmt,
+        return _apiClient.getLyricResult(
+          hash,
+          songName: songName,
+          fmt: fmt,
+          durationMs: durationMs,
+          albumAudioId: albumAudioId,
+          candidate: selectedCandidate,
           onProgress: (lyric) {
             _lyricPartialResults[requestKey] = lyric;
             for (final listener in _lyricProgressListeners[requestKey]?.toList() ??
@@ -1093,6 +1158,7 @@ class KugouProvider extends ChangeNotifier {
           final lyric = result.lyric!;
           _lyricNotFoundCache.remove(requestKey);
           _lyric = lyric;
+          _lyricCandidateKey = selectedCandidate?.key;
           _putLyricCache(requestKey, lyric);
           // 可选扩展：歌词持久化存储（默认关闭）
           if (hash.isNotEmpty) {
@@ -1141,6 +1207,127 @@ class KugouProvider extends ChangeNotifier {
       final oldest = _lyricCache.keys.first;
       _lyricCache.remove(oldest);
     }
+  }
+
+  // ==================== 歌词源（手动选择版本） ====================
+
+  /// 当前歌词来自哪个候选版本（`id:accesskey`）；空表示走自动择优。
+  String? get currentLyricCandidateKey => _lyricCandidateKey;
+
+  /// 某个歌词身份已记住的手动选择（同步；仓库未加载时为 null）。
+  LyricCandidate? lyricSelectionFor(String identity) =>
+      LyricSelectionRepository().get(identity);
+
+  /// 读取手动选择；仓库未预热时先加载一次，避免漏掉已保存的选择。
+  Future<LyricCandidate?> _manualCandidateFor(String identity) async {
+    final repository = LyricSelectionRepository();
+    final cached = repository.get(identity);
+    if (cached != null) return cached;
+    try {
+      await repository.ensureLoaded();
+    } catch (_) {
+      // 持久化不可用时退化为自动择优
+      return null;
+    }
+    return repository.get(identity);
+  }
+
+  /// 搜索候选列表（供歌词源面板）。
+  ///
+  /// 结果按 [identity] + 查询条件缓存，面板反复打开不再重复搜索；
+  /// [force] 为 true（「重新匹配」）时绕过缓存。
+  Future<List<LyricCandidate>> searchLyricCandidatesFor(
+    String identity, {
+    String? hash,
+    String? keywords,
+    int? durationMs,
+    String? albumAudioId,
+    bool man = true,
+    bool force = false,
+  }) async {
+    final cacheKey = [
+      identity.trim(),
+      hash?.trim().toLowerCase() ?? '',
+      keywords?.trim() ?? '',
+      durationMs ?? 0,
+      albumAudioId ?? '',
+      man ? 'yes' : 'no',
+    ].join('|');
+    if (!force) {
+      final cached = _lyricCandidateCache[cacheKey];
+      if (cached != null) return cached;
+    }
+    final result = await _apiClient.searchLyricCandidates(
+      hash: hash,
+      keywords: keywords,
+      durationMs: durationMs,
+      albumAudioId: albumAudioId,
+      man: man,
+    );
+    _lyricCandidateCache.remove(cacheKey);
+    _lyricCandidateCache[cacheKey] = result;
+    while (_lyricCandidateCache.length > _lyricCandidateCacheLimit) {
+      _lyricCandidateCache.remove(_lyricCandidateCache.keys.first);
+    }
+    return result;
+  }
+
+  /// 拉取指定候选的正文（歌词源面板预览用）。
+  ///
+  /// 只读：不写 provider 状态、不动 LRU 与负缓存，所以预览不会顶掉正在
+  /// 播放的歌词；返回同时携带 LRC/KRC 明文与翻译/罗马音。
+  Future<KugouLyric?> previewLyricCandidate(LyricCandidate candidate) async {
+    if (!candidate.isUsable) return null;
+    try {
+      final result = await _apiClient.getLyricResult(
+        '',
+        candidate: candidate,
+      );
+      return result.lyric;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 应用用户选定的歌词版本：记住选择 → 作废旧缓存 → 广播刷新。
+  ///
+  /// 只落库与失效缓存，不在这里直接取词：各消费点收到广播后各自重取，
+  /// 保证「谁在显示谁刷新」，也避免切换歌曲后旧请求写回状态。
+  Future<void> applyLyricCandidate(
+    String identity,
+    LyricCandidate candidate,
+  ) async {
+    final key = identity.trim();
+    if (key.isEmpty || !candidate.isUsable) return;
+    await LyricSelectionRepository().put(key, candidate);
+    _invalidateLyricFor(key);
+    _lyricCandidateKey = candidate.key;
+    notifyListeners();
+    LyricSelectionController.instance.bump(key);
+  }
+
+  /// 恢复智能推荐：忘掉手动选择并重新自动择优。
+  Future<void> restoreAutoLyric(String identity) async {
+    final key = identity.trim();
+    if (key.isEmpty) return;
+    await LyricSelectionRepository().remove(key);
+    _invalidateLyricFor(key);
+    _lyricCandidateKey = null;
+    notifyListeners();
+    LyricSelectionController.instance.bump(key);
+  }
+
+  /// 作废某个身份的全部歌词缓存（正缓存 / 负缓存 / 候选列表缓存）。
+  void _invalidateLyricFor(String identity) {
+    final normalized = identity.trim().toLowerCase();
+    _lyricCache.removeWhere((key, _) => key.identity == normalized);
+    _lyricNotFoundCache.removeWhere((key) => key.identity == normalized);
+    _lyricCandidateCache.removeWhere(
+      (key, _) => key.startsWith('${identity.trim()}|'),
+    );
+    _lyricPartialResults.removeWhere(
+      (key, _) => key.identity == normalized,
+    );
   }
 
   Future<void> getPlaylistDetail(String ids) async {
@@ -3127,6 +3314,135 @@ class KugouProvider extends ChangeNotifier {
       ...merged,
     ];
     return merged;
+  }
+
+  // ==================== 概念新歌速递 ====================
+
+  /// 概念新歌速递首屏（第一批）。
+  ///
+  /// 纪律与标准版新歌榜一致：空结果不写 `conceptNewSong` 时间戳，避免 TTL 内
+  /// 直接跳过取数只留一个空区块。
+  Future<void> getConceptNewSongs({bool forceRefresh = false}) async {
+    if (!forceRefresh && _isDataFresh('conceptNewSong')) return;
+    _beginLoading();
+    _error = null;
+    try {
+      final raw = await _apiClient.getNewsongRecommend(
+        refreshType: 1,
+        sinceId: 0,
+        session: null,
+        history: null,
+      );
+      if (raw == null) {
+        _error = '获取概念新歌速递失败';
+      } else {
+        final batch = ConceptNewsongBatch.fromJson(raw);
+        if (batch.songs.isEmpty) {
+          _conceptNewsongHasMore = false;
+        } else {
+          _conceptNewsongSeen.clear();
+          _conceptNewSongs = [];
+          _conceptNewsongSession = batch.session;
+          _conceptNewSongs = _mergeConceptNewSongs(batch.songs);
+          // 批次流没有显式「还有更多」标记：短批（<50）即到底，与上游实测口径一致。
+          _conceptNewsongHasMore = batch.songs.length >= 50;
+          if (_conceptNewSongs.isNotEmpty) {
+            _dataTimestamps['conceptNewSong'] = DateTime.now();
+          }
+        }
+      }
+    } catch (e) {
+      _error = e.toString();
+    }
+    _endLoading();
+  }
+
+  /// 追加下一批概念新歌速递，返回真正新并进 [_conceptNewSongs] 的那些。
+  ///
+  /// 续拉锚点优先用 `data.session`；`history` 传已展示的 songid 做服务端去重，
+  /// 本地再按 albumAudioId/hash 二次去重。异常不翻转 [_conceptNewsongHasMore]，
+  /// 下次滑动还会再试（与 [fetchMoreNewSongs] 同一条纪律）。
+  Future<List<KugouSongDetail>> fetchMoreConceptNewSongs() async {
+    if (_conceptNewsongLoadingMore || !_conceptNewsongHasMore) return const [];
+    _conceptNewsongLoadingMore = true;
+    final fresh = <KugouSongDetail>[];
+    try {
+      final history = [
+        for (final song in _conceptNewSongs)
+          if ((song.songId ?? '').isNotEmpty) song.songId!,
+      ];
+      final raw = await _apiClient.getNewsongRecommend(
+        refreshType: 2,
+        sinceId: int.tryParse(_conceptNewsongSession ?? '') ?? 0,
+        session: _conceptNewsongSession,
+        history: history,
+      );
+      if (raw == null) {
+        _conceptNewsongHasMore = false;
+        return const [];
+      }
+      final batch = ConceptNewsongBatch.fromJson(raw);
+      if (batch.songs.isEmpty) {
+        _conceptNewsongHasMore = false;
+        return const [];
+      }
+      if ((batch.session ?? '').isNotEmpty) {
+        _conceptNewsongSession = batch.session;
+      }
+      fresh.addAll(_mergeConceptNewSongs(batch.songs));
+      if (batch.songs.length < 50) _conceptNewsongHasMore = false;
+      return fresh;
+    } catch (_) {
+      return fresh;
+    } finally {
+      _conceptNewsongLoadingMore = false;
+      if (fresh.isNotEmpty) notifyListeners();
+    }
+  }
+
+  List<KugouSongDetail> _mergeConceptNewSongs(List<KugouSongDetail> incoming) {
+    final merged = <KugouSongDetail>[];
+    for (final song in incoming) {
+      final key = (song.albumAudioId ?? '').isNotEmpty
+          ? song.albumAudioId!
+          : song.hash;
+      if (key.isNotEmpty && !_conceptNewsongSeen.add(key)) continue;
+      merged.add(song);
+    }
+    if (merged.isEmpty) return merged;
+    _conceptNewSongs = <KugouSongDetail>[
+      ..._conceptNewSongs,
+      ...merged,
+    ];
+    return merged;
+  }
+
+  // ==================== 概念发现卡片 ====================
+
+  /// 拉取概念发现卡片流（`full=1` 循环补拉、`parse=1` 子响应 body 已解析）。
+  ///
+  /// 空卡片流不写 `discoverCards` 时间戳；单卡解析异常在模型层已容错，不会抛到这里。
+  Future<void> getDiscoverCards({bool forceRefresh = false}) async {
+    if (!forceRefresh && _isDataFresh('discoverCards')) return;
+    _discoverCardsLoading = true;
+    _error = null;
+    try {
+      final raw = await _apiClient.getDiscoveryCards(full: true, parse: true);
+      if (raw != null) {
+        final data = raw['data'];
+        final responses = data is Map ? data['responses'] : null;
+        _discoverCards = responses is List
+            ? DiscoverCard.feedFromResponses(responses)
+            : <DiscoverCard>[];
+        if (_discoverCards.isNotEmpty) {
+          _dataTimestamps['discoverCards'] = DateTime.now();
+        }
+      }
+    } catch (e) {
+      _error = e.toString();
+    }
+    _discoverCardsLoading = false;
+    notifyListeners();
   }
 
   // ==================== User (用户) ====================

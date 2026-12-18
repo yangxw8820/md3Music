@@ -7,8 +7,10 @@ import 'package:provider/provider.dart';
 
 import '../../core/build_flags.dart';
 import '../../core/glass/glass_mode.dart';
+import '../../core/utils/app_toast.dart';
 import '../../data/models/song.dart';
 import '../../data/repositories/history_repository.dart';
+import '../../data/repositories/settings_repository.dart';
 import '../../providers/kugou_provider.dart';
 import '../../providers/listen_stats_provider.dart';
 import '../../providers/player_provider.dart';
@@ -24,8 +26,10 @@ import '../player/secondary_mini_player.dart';
 
 /// 播放历史页：双数据源 Tab。
 ///
-/// - **云端历史**（默认）：/user/history 拉取的云端播放记录（跨设备同步，
-///   由 PlayHistorySyncService 在播放在线歌曲时写入），支持 bp 游标翻页；
+/// - **云端历史**（默认）：云端播放历史（跨设备同步，由 PlayHistorySyncService
+///   在播放在线歌曲时写入），支持 bp 游标翻页；读取数据源由右上角按钮在
+///   酷狗概念版（`/youth/playhistory/get`，默认）与酷狗音乐（`/user/history`）
+///   之间快速切换，与上传通道相互独立；
 /// - **本地歌曲**：本机 HistoryRepository 中「无云端身份」的本地文件歌曲
 ///   播放记录（在线歌曲的记录已统一走云端，这里不再重复展示）。
 ///
@@ -110,6 +114,43 @@ class _PlayHistoryPageState extends State<PlayHistoryPage> {
       // 每次切回本地都重读：期间可能有新的本地歌曲播放记录
       _loadLocalHistory();
     }
+  }
+
+  Future<void> _toggleHistorySource() async {
+    final stats = context.read<ListenStatsProvider>();
+    final next = await stats.switchHistorySource();
+    if (!mounted) return;
+    final label = next == SettingsRepository.playHistoryReadSourceConcept
+        ? '酷狗概念版'
+        : '酷狗音乐';
+    showToast('播放历史数据源已切换为$label');
+    // ignore: discarded_futures
+    stats.loadHistory(force: true);
+  }
+
+  /// 云端历史顶栏右上角的数据源快速切换按钮：一键在概念版/酷狗音乐间切换。
+  Widget _buildHistorySourceAction(BuildContext context) {
+    final stats = context.watch<ListenStatsProvider>();
+    final isConcept = stats.historyReadSourceIsConcept;
+    final currentLabel = isConcept ? '概念版' : '酷狗音乐';
+    final otherLabel = isConcept ? '酷狗音乐' : '概念版';
+    return Padding(
+      padding: const EdgeInsets.only(right: AppSpacing.sm),
+      child: Tooltip(
+        message: '当前数据源：$currentLabel，点击切换为$otherLabel',
+        child: AppTextButton(
+          onPressed: _toggleHistorySource,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.swap_horiz_rounded, size: 18),
+              const SizedBox(width: 4),
+              Text(currentLabel),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   void _enterEditMode([String? songId]) {
@@ -271,7 +312,7 @@ class _PlayHistoryPageState extends State<PlayHistoryPage> {
                     // 可选扩展：宿主注入的额外操作按钮（仅本地 Tab，默认无）
                     ...?PlayHistoryPage.extraAppBarActionsBuilder?.call(context),
                   ]
-                : const <Widget>[],
+                : [_buildHistorySourceAction(context)],
           ),
           body: ContentWidth(
             // Builder 只为拿到宿主注入后的 MediaQuery（padding.bottom 含悬浮

@@ -331,25 +331,28 @@ class SongListItem extends StatelessWidget {
             // 收藏 / 取消收藏：详情面板内实时状态。搜索结果的收藏入口即在此
             // （列表行不再放独立收藏按钮），其他场景作为附加操作也无害。
             // 不 pop 弹层：点完原地变成「取消收藏」，与收纳前的 ListTile 同款。
-            Consumer2<FavoritesProvider, LocalFavoritesProvider>(
-              builder: (ctx2, favorites, localFavorites, _) {
-                final favorited = forceFavorited
-                    ? true
-                    : (song.isOnline
-                        ? favorites.isFavorite(song.id)
-                        : localFavorites.isFavorite(song.id));
-                return MenuActionCell(
-                  icon: favorited
-                      ? Icons.favorite
-                      : Icons.favorite_border,
-                  label: favorited ? '取消收藏' : '收藏',
-                  active: favorited,
-                  onTap: () => song.isOnline
-                      ? favorites.toggleFavorite(song)
-                      : localFavorites.toggleFavorite(song.id),
-                );
-              },
-            ),
+            // 云盘歌曲不给入口（见 Song.supportsLibraryWrite：云盘 hash 写不进
+            // 「我喜欢」，点了也不会生效）。
+            if (song.supportsLibraryWrite)
+              Consumer2<FavoritesProvider, LocalFavoritesProvider>(
+                builder: (ctx2, favorites, localFavorites, _) {
+                  final favorited = forceFavorited
+                      ? true
+                      : (song.isOnline
+                          ? favorites.isFavorite(song.id)
+                          : localFavorites.isFavorite(song.id));
+                  return MenuActionCell(
+                    icon: favorited
+                        ? Icons.favorite
+                        : Icons.favorite_border,
+                    label: favorited ? '取消收藏' : '收藏',
+                    active: favorited,
+                    onTap: () => song.isOnline
+                        ? favorites.toggleFavorite(song)
+                        : localFavorites.toggleFavorite(song.id),
+                  );
+                },
+              ),
             MenuActionCell(
               icon: Icons.playlist_add,
               label: '下一首播放',
@@ -360,7 +363,9 @@ class SongListItem extends StatelessWidget {
                 _playNextWithFlight(ctx, context, shrinkController);
               },
             ),
-            if (song.isOnline)
+            // 云盘歌曲同样不给「添加到歌单」：其 hash 不是官方曲库 hash，
+            // 加进去的歌单里也刷不出这条记录（口径见 Song.supportsLibraryWrite）。
+            if (song.isOnline && song.supportsLibraryWrite)
               MenuActionCell(
                 // 与紧邻的「下一首播放」(playlist_add) 区分图标，避免同图标相邻
                 icon: Icons.add_to_queue_outlined,
@@ -923,6 +928,9 @@ class SongListItem extends StatelessWidget {
 
   /// 按 [trailingActions] 策略构建右侧操作。不同页面只改变尾部操作，
   /// 不改变歌曲行整体结构，保持跨页面一致性。
+  ///
+  /// 云盘歌曲不显示收藏按钮（[Song.supportsLibraryWrite] == false）：它的 hash
+  /// 写不进「我喜欢」，留个点了没反应的红心只会误导。
   List<Widget> _buildTrailingActions(
     BuildContext context,
     ColorScheme colorScheme,
@@ -931,24 +939,27 @@ class SongListItem extends StatelessWidget {
     FavoritesProvider favoritesProvider,
     LocalFavoritesProvider localFavoritesProvider,
   ) {
+    final showFavorite = song.supportsLibraryWrite;
     switch (trailingActions) {
       case SongTrailingActions.favoriteOnly:
         return [
-          _favoriteButton(
-            colorScheme,
-            isFavorited,
-            favoritesProvider,
-            localFavoritesProvider,
-          ),
+          if (showFavorite)
+            _favoriteButton(
+              colorScheme,
+              isFavorited,
+              favoritesProvider,
+              localFavoritesProvider,
+            ),
         ];
       case SongTrailingActions.favoriteAndMore:
         return [
-          _favoriteButton(
-            colorScheme,
-            isFavorited,
-            favoritesProvider,
-            localFavoritesProvider,
-          ),
+          if (showFavorite)
+            _favoriteButton(
+              colorScheme,
+              isFavorited,
+              favoritesProvider,
+              localFavoritesProvider,
+            ),
           _iconAction(
             colorScheme,
             Icons.more_vert,
@@ -986,12 +997,13 @@ class SongListItem extends StatelessWidget {
               padding: const EdgeInsets.only(right: 4),
               child: Text(song.displayDuration, style: textTheme.labelSmall),
             ),
-          _favoriteButton(
-            colorScheme,
-            isFavorited,
-            favoritesProvider,
-            localFavoritesProvider,
-          ),
+          if (showFavorite)
+            _favoriteButton(
+              colorScheme,
+              isFavorited,
+              favoritesProvider,
+              localFavoritesProvider,
+            ),
           _iconAction(
             colorScheme,
             Icons.more_vert,

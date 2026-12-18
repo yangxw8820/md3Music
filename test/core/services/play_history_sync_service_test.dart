@@ -66,9 +66,20 @@ void main() {
     );
   }
 
+  Future<void> useStandardEdition() async {
+    await SharedPreferences.getInstance().then(
+      (prefs) => prefs.setString(
+        'settings_play_history_upload_edition',
+        'standard',
+      ),
+    );
+  }
+
   group('阈值与上传', () {
     setUp(() async {
       await client.setLoginCookies('token-abc', '10086');
+      // 本组验证旧版酷狗音乐通道的既有语义（time 参数等）
+      await useStandardEdition();
     });
 
     test('播放不足 15s 不上传', () async {
@@ -96,6 +107,7 @@ void main() {
       final time = int.parse(q['time']!);
       expect(time, greaterThan(1600000000));
       expect(q['time']!.length, lessThanOrEqualTo(10), reason: '秒级非毫秒');
+      expect(q.containsKey('ot'), isFalse, reason: '旧通道不认 ot');
     });
 
     test('本地计数缺失时不上传 pc（只追加记录）', () async {
@@ -191,6 +203,7 @@ void main() {
   group('pending 队列', () {
     setUp(() async {
       await client.setLoginCookies('token-abc', '10086');
+      await useStandardEdition();
     });
 
     test('上传持续失败入队，恢复后 flushPending 补传成功并清空', () async {
@@ -241,16 +254,85 @@ void main() {
       expect(raw, isNotNull);
     });
   });
+
+  group('概念版通道（默认）', () {
+    setUp(() async {
+      await client.setLoginCookies('token-abc', '10086');
+    });
+
+    test('未配置通道时默认走 /youth/playhistory/upload，参数为 ot 而非 time', () async {
+      await seedCounts({'c1': 4});
+      final service = PlayHistorySyncService.instance;
+      await service.onSongStarted(song: onlineSong('c1'), playing: true);
+      clockMs += 20000;
+      await service.onSongEnded();
+
+      expect(adapter.uploadQueries, isEmpty, reason: '不应命中旧接口');
+      expect(adapter.youthUploadQueries, hasLength(1));
+      final q = adapter.youthUploadQueries.first;
+      expect(q['mxid'], 'mx-c1');
+      expect(q['pc'], '4');
+      expect(q.containsKey('time'), isFalse);
+      final ot = int.parse(q['ot']!);
+      expect(ot, greaterThan(1600000000));
+      expect(q['ot']!.length, lessThanOrEqualTo(10), reason: '秒级非毫秒');
+    });
+
+    test('概念版失败入队带 edition=concept，切到酷狗音乐后仍走概念版补传', () async {
+      adapter.alwaysFail = true;
+      final service = PlayHistorySyncService.instance;
+      await service.onSongStarted(song: onlineSong('c2'), playing: true);
+      clockMs += 20000;
+      await service.onSongEnded();
+
+      expect(adapter.youthUploadQueries, hasLength(2), reason: '首次上传 + 自动补传');
+      final prefs = await SharedPreferences.getInstance();
+      final queue =
+          (jsonDecode(prefs.getString('play_history_pending_uploads_10086')!)
+                  as List)
+              .cast<Map>();
+      expect(queue.first['edition'], 'concept');
+
+      await useStandardEdition();
+      adapter.alwaysFail = false;
+      await service.flushPending();
+
+      expect(adapter.youthUploadQueries, hasLength(3));
+      expect(adapter.uploadQueries, isEmpty, reason: '队列条目按入队通道补传');
+    });
+
+    test('旧版遗留 pending 条目（无 edition）补传走旧接口 time', () async {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        'play_history_pending_uploads_10086',
+        jsonEncode([
+          {'mxid': 'mx-old', 'ot': 1700000000, 'pc': 2},
+        ]),
+      );
+
+      await PlayHistorySyncService.instance.flushPending();
+
+      expect(adapter.youthUploadQueries, isEmpty);
+      expect(adapter.uploadQueries, hasLength(1));
+      final q = adapter.uploadQueries.first;
+      expect(q['mxid'], 'mx-old');
+      expect(q['time'], '1700000000');
+      expect(q['pc'], '2');
+    });
+  });
 }
 
 class _UploadApiAdapter implements HttpClientAdapter {
   /// 已发生的 /playhistory/upload 请求 query（按次序）。
   final List<Map<String, String>> uploadQueries = [];
 
-  /// 置 true 时下一次 /playhistory/upload 返回 500（模拟上游失败）。
+  /// 已发生的 /youth/playhistory/upload 请求 query（按次序）。
+  final List<Map<String, String>> youthUploadQueries = [];
+
+  /// 置 true 时下一次上传返回 500（模拟上游失败）。
   bool failNext = false;
 
-  /// 置 true 时所有 /playhistory/upload 恒 500（模拟持续离线）。
+  /// 置 true 时所有上传恒 500（模拟持续离线）。
   bool alwaysFail = false;
 
   @override
@@ -260,8 +342,11 @@ class _UploadApiAdapter implements HttpClientAdapter {
     Future<void>? cancelFuture,
   ) async {
     final path = options.uri.path;
-    if (path == '/playhistory/upload') {
-      uploadQueries.add(options.uri.queryParameters);
+    if (path == '/playhistory/upload' || path == '/youth/playhistory/upload') {
+      (path == '/youth/playhistory/upload'
+              ? youthUploadQueries
+              : uploadQueries)
+          .add(options.uri.queryParameters);
       if (alwaysFail || failNext) {
         failNext = false;
         return ResponseBody.fromString('', 500, statusMessage: 'server error');

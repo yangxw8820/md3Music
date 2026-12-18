@@ -31,7 +31,9 @@ void main() {
   late PlayerProvider player;
 
   setUp(() async {
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({
+      'settings_play_history_read_source': 'standard',
+    });
     installFakeSecureStorage();
     client = KugouApiClient();
     adapter = _StatsApiAdapter();

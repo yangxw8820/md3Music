@@ -367,6 +367,7 @@ class _SearchPageState extends State<SearchPage>
                                       selectedIndex: _tabController.index,
                                       onSelected: (index) =>
                                           _tabController.animateTo(index),
+                                      style: glassPillStyleOf(context),
                                     ),
                                   ),
                                 ),

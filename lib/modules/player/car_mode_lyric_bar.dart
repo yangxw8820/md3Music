@@ -32,9 +32,11 @@ import 'package:provider/provider.dart';
 import '../../core/services/desktop_lyric_service.dart'
     show parseLyricOffMainThread;
 import '../../core/utils/local_lyric_loader.dart';
+import '../../core/utils/lyric_identity.dart';
 import '../../data/models/song.dart';
 import '../../data/repositories/song_match_repository.dart';
 import '../../providers/kugou_provider.dart';
+import '../../providers/lyric_selection_controller.dart';
 import '../../providers/player_provider.dart';
 import '../../providers/song_match_provider.dart';
 import '../../widgets/apple_lyrics/models/lyric_line.dart';
@@ -76,6 +78,8 @@ class _CarModeLyricBarState extends State<CarModeLyricBar> {
     _kugou = context.read<KugouProvider>();
     // 设置页改「屏蔽歌词作者信息」时即时重派生显示行（同 AM/MD3 播放页口径）
     LyricPreferences.instance.addListener(_onFilterPrefsChanged);
+    // 歌词源面板切换版本后重取（面板只作用于当前歌曲）
+    LyricSelectionController.instance.addListener(_onLyricSelectionChanged);
     _loadLyricFor(_player!.currentSong);
   }
 
@@ -97,8 +101,33 @@ class _CarModeLyricBarState extends State<CarModeLyricBar> {
   void dispose() {
     _player?.removeListener(_onPlayerChanged);
     LyricPreferences.instance.removeListener(_onFilterPrefsChanged);
+    LyricSelectionController.instance.removeListener(_onLyricSelectionChanged);
     _fetchToken++; // 使在途解析结果作废
     super.dispose();
+  }
+
+  /// 歌词源面板应用/恢复版本后：清掉「已加载」标记再取一次，仅限当前歌曲。
+  void _onLyricSelectionChanged() {
+    if (!mounted) return;
+    final song = _player?.currentSong;
+    if (song == null) return;
+    final changed = LyricSelectionController.instance.identity;
+    if (changed == null || changed.isEmpty) return;
+    unawaited(() async {
+      try {
+        await SongMatchRepository().ensureLoaded();
+      } catch (_) {
+        // 匹配记忆不可用时按无匹配口径比对
+      }
+      if (!mounted) return;
+      final identity = resolveLyricIdentity(
+        song,
+        match: matchInfoForSong(song),
+      );
+      if (identity.key != changed) return;
+      _loadedLyricKey = '';
+      await _loadLyricFor(song);
+    }());
   }
 
   /// 「屏蔽歌词作者信息」开关/正则变化：从 raw 行即时重派生显示行。
@@ -155,6 +184,8 @@ class _CarModeLyricBarState extends State<CarModeLyricBar> {
       await SongMatchRepository().ensureLoaded();
       final matchInfo = matchInfoForSong(song);
       final preferOnlineLyrics = matchInfo?.preferOnlineLyrics == true;
+      // 歌词身份统一派生（手动选版以同一身份为键）
+      final identity = resolveLyricIdentity(song, match: matchInfo);
 
       // 1) 本地歌曲：优先读内嵌歌词；单曲偏好开启时跳过，直接走在线。
       //    云盘歌曲无本地文件，跳过内嵌读取。
@@ -168,17 +199,13 @@ class _CarModeLyricBarState extends State<CarModeLyricBar> {
       }
       // 2) 酷狗（在线 hash / 搜索兜底）
       if (text == null) {
-        final searchName = song.artist != '未知艺术家'
-            ? '${song.title} ${song.artist}'
-            : song.title;
-        // 本地/云盘歌曲：命中匹配记忆时用在线 hash 精确检索；未命中退化为按歌名搜索
-        final matchedHash = (matchInfo != null && matchInfo.isMatched)
-            ? matchInfo.hash
-            : null;
         final lyric = await _kugou?.getLyric(
-          matchedHash ?? (song.isOnline ? song.id : ''),
-          songName: searchName,
+          identity.hash,
+          songName: identity.searchName,
           fmt: 'lrc',
+          durationMs: identity.durationMs,
+          albumAudioId: identity.albumAudioId,
+          localIdentity: identity.localIdentity,
         );
         text = lyric?.displayLyric;
         translation = lyric?.translatedContent;

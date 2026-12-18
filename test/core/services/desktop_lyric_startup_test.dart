@@ -14,6 +14,7 @@ import 'package:md3music/providers/player_provider.dart';
 import 'package:md3music/providers/kugou_provider.dart';
 import 'package:md3music/providers/theme_provider.dart';
 import 'package:md3music/services/kugou_api/kugou_models.dart';
+import 'package:md3music/services/kugou_api/lyric_candidate.dart';
 import 'package:md3music/services/kugou_api/lyric_lookup_result.dart';
 
 class _Player extends ChangeNotifier implements PlayerProvider {
@@ -39,6 +40,9 @@ class _Kugou extends ChangeNotifier implements KugouProvider {
     String fmt = 'lrc',
     String? localIdentity,
     bool forceRefresh = false,
+    int? durationMs,
+    String? albumAudioId,
+    LyricCandidate? candidate,
     void Function(KugouLyric)? onProgress,
   }) {
     progress[hash] = onProgress;

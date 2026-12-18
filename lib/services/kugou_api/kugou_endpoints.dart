@@ -300,4 +300,46 @@ class KugouEndpoints {
   static const String listenTogetherStudy = '/listen/together/study';
   static const String listenTogetherChat = '/listen/together/chat';
   static const String listenTogetherDiscovery = '/listen/together/discovery';
+
+  // 概念版（clientver 11621）新增端点族
+  // 听歌排行 / 听歌历史云同步（均需登录态；上传/拉取为有状态接口，服务端已禁缓存）
+  static const String youthListenRank = '/youth/listen/rank';
+  static const String youthListenRankTotal = '/youth/listen/rank/total';
+  static const String youthListenLevelRank = '/youth/listen/level/rank';
+  static const String youthPlayhistoryUpload = '/youth/playhistory/upload';
+  static const String youthPlayhistoryGet = '/youth/playhistory/get';
+  static const String youthChannelSongList = '/youth/channel/song/list';
+  /// 概念版会员产品批量查询（v2 直连 / v1 走网关）。
+  static const String userBatchUnionVipInfo = '/user/batch/union/vipinfo';
+  static const String userBatchUnionVipInfoV1 = '/user/batch/union/vipinfo/v1';
+
+  // 概念版发现页推荐卡片（批量代理 + 单卡片直连）
+  static const String discoveryCardRecommend = '/discovery/card/recommend';
+  static const String discoveryCardSingle = '/discovery/card/single';
+  static const String discoveryCardChannel = '/discovery/card/channel';
+  static const String discoveryCardLab = '/discovery/card/lab';
+  static const String discoveryCardLongaudio = '/discovery/card/longaudio';
+  static const String discoveryCardTag = '/discovery/card/tag';
+
+  // 概念版 AI 免费听
+  static const String aiFreeConfig = '/ai/free/config';
+  static const String aiFreeCopywriting = '/ai/free/copywriting';
+  static const String aiFreeRecommend = '/ai/free/recommend';
+  static const String aiFreeScene = '/ai/free/scene';
+  static const String aiFreeSceneSong = '/ai/free/scene/song';
+  static const String aiFreeRadioSong = '/ai/free/radio/song';
+  /// 旧入口（与 aiFreeRecommend 同一上游接口，默认 pagesize 30）。
+  static const String aiRecommendSong = '/ai/recommend/song';
+
+  /// 概念新歌速递（index_v3 推荐流，无页码，靠 since_id/session 续拉）。
+  static const String newsongRecommend = '/newsong/recommend';
+
+  // 音效 / 歌手 / 登录 / 听书 增量端点
+  static const String effectModeInfo = '/get/mode/info';
+  static const String effectCarBrand = '/effects/car/brand';
+  static const String effectCarBrandLists = '/effects/car/brand/lists';
+  static const String artistAudiosNew = '/artist/audios/new';
+  static const String loginQrAuthorize = '/login/qr/authorize';
+  /// 听书搜索（标准版综合搜索，与 [longaudioSearch] 的 /search/audiobook 不同源）。
+  static const String longaudioSearchV2 = '/longaudio/search';
 }

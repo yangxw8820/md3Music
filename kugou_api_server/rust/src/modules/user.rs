@@ -1614,3 +1614,140 @@ mod follow_paging_tests {
         assert_eq!(data, json!({"merge": 2, "page": 2, "pagesize": 100}));
     }
 }
+
+// ---------------------------------------------------------------------------
+// 概念版会员产品批量查询（YVipInfo）：/user/batch/union/vipinfo 与网关 v1 版
+// 上游：module/user_batch_union_vipinfo.js（v2 直连 kugouvip.kugou.com）、
+//       module/user_batch_union_vipinfo_v1.js（v1 走网关，含 svip_level/svip_score）
+// ---------------------------------------------------------------------------
+
+/// 批量查询概念版会员产品 v2 → /user/batch/union/vipinfo。
+///
+/// body：`{get_type, busi_type, useridlist, clientappid, kugouid?, clienttoken?}`，
+/// 直连 kugouvip.kugou.com，Android 签名（lite 身份）。无可用 userid 时
+/// 上游直接回空 `busi_vip`，不发请求。
+pub fn handle_batch_union_vipinfo(q: &Value, ctx: &Ctx) -> Result<ModuleResponse, ModuleResponse> {
+    let ids = crate::concept::user_ids(q, &["useridlist", "userids", "userid_list"], 20);
+    if ids.is_empty() {
+        return Ok(ModuleResponse {
+            status: 200,
+            body: BodyValue::Json(json!({
+                "status": 1,
+                "error_code": 0,
+                "data": { "busi_vip": {} },
+            })),
+            cookie: Vec::new(),
+            headers: HashMap::new(),
+        });
+    }
+    let kugouid = crate::concept::to_int(q, "kugouid")
+        .or_else(|| crate::concept::to_int(q, "userid"))
+        .or_else(|| {
+            let c = c_str(q, "userid");
+            c.trim().parse::<i64>().ok()
+        })
+        .unwrap_or(0);
+    let token = {
+        let t = q_str(q, "clienttoken", "");
+        if !t.is_empty() {
+            t
+        } else {
+            let t2 = q_str(q, "token", "");
+            if t2.is_empty() {
+                c_str(q, "token")
+            } else {
+                t2
+            }
+        }
+    };
+    let mut dm = Map::new();
+    dm.insert("get_type".into(), json!(q_str(q, "get_type", "2")));
+    dm.insert("busi_type".into(), json!(q_str(q, "busi_type", "concept")));
+    dm.insert("useridlist".into(), json!(ids));
+    let clientappid = {
+        let v = q_str(q, "clientappid", "");
+        if v.is_empty() {
+            c_str(q, "appid")
+        } else {
+            v
+        }
+    };
+    dm.insert("clientappid".into(), json!(clientappid));
+    if kugouid > 0 {
+        dm.insert("kugouid".into(), json!(kugouid.to_string()));
+    }
+    if !token.is_empty() {
+        dm.insert("clienttoken".into(), json!(token));
+    }
+    forward(
+        q, ctx, "POST", "/v2/batch_union_vipinfo", Some("https://kugouvip.kugou.com"),
+        None, Some(Value::Object(dm)), "android",
+        &[("Content-Type", "application/json; charset=utf-8")], false, false,
+    )
+}
+
+/// 概念版会员结构查询 v1 → /user/batch/union/vipinfo/v1。
+///
+/// 走网关（路径前缀 `kugouvip`），URL 侧用 `kugouid` + `clienttoken` 而非
+/// `userid` + `token`；响应是数组形态（main_vip_list / busi_vip_list），
+/// 条目多出 `svip_level` / `svip_score`。
+pub fn handle_batch_union_vipinfo_v1(q: &Value, ctx: &Ctx) -> Result<ModuleResponse, ModuleResponse> {
+    let userid = param_or_cookie_str(q, "userid", "");
+    let token = {
+        let t = q_str(q, "clienttoken", "");
+        if !t.is_empty() {
+            t
+        } else {
+            let t2 = q_str(q, "token", "");
+            if t2.is_empty() {
+                c_str(q, "token")
+            } else {
+                t2
+            }
+        }
+    };
+    let kugouid = {
+        let v = q_str(q, "kugouid", "");
+        if v.is_empty() { userid.clone() } else { v }
+    };
+    let ids = if q.get("useridlist").is_some() {
+        crate::concept::user_ids(q, &["useridlist"], 20)
+    } else {
+        crate::concept::user_ids(q, &["useridlist"], 20)
+            .into_iter()
+            .chain(userid.trim().parse::<i64>().ok().filter(|v| *v > 0))
+            .collect()
+    };
+    if ids.is_empty() {
+        return Err(crate::concept::fail(
+            "useridlist 为空：请传入用户 ID 或携带含 userid 的 cookie",
+        ));
+    }
+    let data = json!({
+        "product_type": q_str(q, "product_type", "svip"),
+        "busi_type": q_str(q, "busi_type", "concept"),
+        "useridlist": ids,
+        "get_type": crate::concept::int_or(q, "get_type", 3),
+    });
+    let clienttime = crate::concept::client_time_secs();
+    let c = crate::concept::cred(q);
+    let mut query = Map::new();
+    query.insert("appid".into(), json!(crate::concept::APPID));
+    query.insert("clientver".into(), json!(crate::concept::CLIENTVER));
+    query.insert("mid".into(), json!(c.mid));
+    query.insert("uuid".into(), json!("-"));
+    query.insert("dfid".into(), json!(c.dfid));
+    query.insert("kugouid".into(), json!(kugouid));
+    query.insert("clienttoken".into(), json!(token));
+    query.insert("clientappid".into(), json!(crate::concept::APPID));
+    query.insert("srcappid".into(), json!(crate::concept::SRC_APPID));
+    query.insert("clienttime".into(), json!(clienttime));
+    crate::concept::request(
+        q, ctx, "POST", None, "/kugouvip/v1/batch_union_vipinfo", query,
+        Some(data.to_string()), "mobileCallProtocol-wifi",
+        &[
+            ("Content-Type", "application/json"),
+            ("KG-FAKE", &kugouid),
+        ],
+    )
+}

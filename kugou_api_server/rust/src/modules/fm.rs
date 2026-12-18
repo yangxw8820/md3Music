@@ -182,6 +182,7 @@ pub fn build_personal_fm_params(q: &Value) -> Map<String, Value> {
         }
     };
     let mid = c_str(q, "KUGOU_API_MID");
+    let platform = q_str(q, "platform", "ios");
     let song_pool_id = q_num(q, "song_pool_id", 0);
     let remain_songcnt = q_num(q, "remain_songcnt", 0);
     let mut m = Map::new();
@@ -195,7 +196,7 @@ pub fn build_personal_fm_params(q: &Value) -> Map<String, Value> {
     m.insert("song_pool_id".into(), json!(song_pool_id));
     m.insert("callerid".into(), json!(0));
     m.insert("m_type".into(), json!(1));
-    m.insert("platform".into(), json!(q_str(q, "platform", "ios")));
+    m.insert("platform".into(), json!(platform));
     m.insert("area_code".into(), json!(1));
     m.insert("remain_songcnt".into(), json!(remain_songcnt));
     m.insert("clientver".into(), json!(11440));
@@ -225,7 +226,100 @@ pub fn build_personal_fm_params(q: &Value) -> Map<String, Value> {
     if !q_str(q, "cur_mark", "").is_empty() {
         m.insert("cur_mark".into(), json!(q_str(q, "cur_mark", "")));
     }
+    // ---- 概念版 App 端同步态 / 会员字段（上游 2026-12 的 personal-fm-fields 变更）----
+    // 原则与上游一致：除自动生成的 u_info 外，只有调用方显式传入时才上报，
+    // 保证既有调用方的请求体逐字节不变。
+    if !q_str(q, "uuid", "").is_empty() {
+        m.insert("uuid".into(), json!(q_str(q, "uuid", "")));
+    }
+    // u_info 仅 Android App 需要自动生成；显式传入优先，空串视为未传
+    let u_info = {
+        let explicit = q_str(q, "u_info", "");
+        if !explicit.is_empty() {
+            explicit
+        } else if platform == "android" {
+            crate::concept::u_info(&token)
+        } else {
+            String::new()
+        }
+    };
+    if !u_info.is_empty() {
+        m.insert("u_info".into(), json!(u_info));
+    }
+    for key in ["vip_flags", "playlist_ver"] {
+        if let Some(v) = crate::concept::to_int(q, key) {
+            m.insert(key.into(), json!(v));
+        }
+    }
+    if let Some(v) = q.get("mark_list") {
+        if !v.is_null() {
+            m.insert("mark_list".into(), v.clone());
+        }
+    }
+    // hash_like_list：数组按 `-` 拼接；字符串按原样透传
+    if let Some(v) = json_param(q, "hash_like_list") {
+        let value = match v {
+            Value::Array(a) => json!(a
+                .iter()
+                .map(crate::helper::js_coerce)
+                .collect::<Vec<_>>()
+                .join("-")),
+            other => other,
+        };
+        m.insert("hash_like_list".into(), value);
+    }
+    // 拼写兼容：客户端历史字段是 active_swtich（拼错值）
+    let active = {
+        let a = q_str(q, "active_swtich", "");
+        if a.is_empty() {
+            q_str(q, "active_switch", "")
+        } else {
+            a
+        }
+    };
+    if !active.is_empty() {
+        m.insert("active_swtich".into(), json!(active));
+    }
+    // App 首次拉取（action=login）会带上一次响应里的 sync_point
+    if m.get("action").and_then(|v| v.as_str()) == Some("login") {
+        if let Some(sp) = crate::concept::to_int(q, "new_sync_point").filter(|v| *v > 0) {
+            m.insert("new_sync_point".into(), json!(sp));
+        }
+    }
+    if crate::concept::to_int(q, "is_channel") == Some(1) {
+        m.insert("is_channel".into(), json!(1));
+    }
+    // App 端本地播放队列快照：空数组不上报
+    if let Some(Value::Array(list)) = json_param(q, "client_playlist") {
+        if !list.is_empty() {
+            m.insert("client_playlist".into(), Value::Array(list));
+        }
+    }
+    for key in ["fix_playlist", "recommend_source", "black_singerid"] {
+        if let Some(Value::Array(list)) = json_param(q, key) {
+            m.insert(key.into(), Value::Array(list));
+        }
+    }
     m
+}
+
+/// 上游 `parseJSONParam`：HTTP query 里的数组/对象常为 JSON 字符串，这里统一还原；
+/// 解析失败时按原值返回（由调用方决定是否使用）。
+fn json_param(q: &Value, key: &str) -> Option<Value> {
+    match q.get(key)? {
+        Value::String(s) => match serde_json::from_str::<Value>(s) {
+            Ok(v) => {
+                if v.is_null() {
+                    None
+                } else {
+                    Some(v)
+                }
+            }
+            Err(_) => None,
+        },
+        Value::Null => None,
+        other => Some(other.clone()),
+    }
 }
 
 /// personal_fm.js → /personal/fm（上游同时文档化了 `mode: radio` 与扩展 action 集，均按字符串透传）

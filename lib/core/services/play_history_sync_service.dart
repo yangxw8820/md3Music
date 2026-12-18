@@ -8,7 +8,11 @@ import '../../data/models/song.dart';
 import '../../services/kugou_api/kugou_api_client.dart';
 import 'playback_duration_tracker.dart';
 
-/// 云端播放历史上传（`/playhistory/upload`）——「听歌历史云端统一」的写入口。
+/// 云端播放历史上传——「听歌历史云端统一」的写入口。
+///
+/// 上传通道二选一（设置项 `settings_play_history_upload_edition`，默认概念版）：
+/// - `concept`：概念版「听歌历史云同步」`/youth/playhistory/upload`（参数名 `ot`）；
+/// - `standard`：酷狗音乐 `/playhistory/upload`（参数名 `time`）。
 ///
 /// 与同开关下另外两条链路的分工（酷狗官方协议本来就是多条并存，互不重复记账）：
 /// - 本服务：**播放历史列表 + 次数**（mxid/ot/pc）→ `/user/history`（跨设备
@@ -35,6 +39,11 @@ class PlayHistorySyncService {
 
   /// 「听歌数据云同步」开关的 prefs key（与 SettingsRepository 保持一致）。
   static const String _uploadEnabledPrefsKey = 'settings_upload_listening_duration';
+
+  /// 「播放历史上传通道」prefs key 与取值（与 SettingsRepository 保持一致）。
+  static const String _editionPrefsKey = 'settings_play_history_upload_edition';
+  static const String _editionConcept = 'concept';
+  static const String _editionStandard = 'standard';
 
   /// pending 队列的 prefs key 前缀（实际键带 userid 后缀，按账号隔离）。
   static const String _pendingPrefsKeyPrefix = 'play_history_pending_uploads';
@@ -134,6 +143,7 @@ class PlayHistorySyncService {
       // 计数读取失败不阻断上传
     }
     await _upload(
+      await _edition(),
       segment.mixsongid,
       otSec: startedAtSec ?? DateTime.now().millisecondsSinceEpoch ~/ 1000,
       pc: pc,
@@ -143,42 +153,62 @@ class PlayHistorySyncService {
   }
 
   Future<void> _upload(
+    String edition,
     String mxid, {
     required int otSec,
     int? pc,
   }) async {
-    // client._get 失败时通常**返回 null**（内部吞异常打日志）而非抛出，
-    // 业务失败（error_code 非 0）也是正常返回 —— 两者都必须走入队重试。
-    Map<String, dynamic>? resp;
-    var threw = false;
-    try {
-      resp = await KugouApiClient().uploadPlayHistory(
+    // 渠道分流的实际请求：概念版参数名是 ot，旧版是 time，各自封装在客户端里。
+    Future<Map<String, dynamic>?> send() {
+      if (edition == _editionConcept) {
+        return KugouApiClient().uploadYouthPlayHistory(
+          mxid,
+          playCount: pc,
+          ot: otSec,
+        );
+      }
+      return KugouApiClient().uploadPlayHistory(
         mxid,
         playCount: pc,
         ot: otSec,
       );
+    }
+
+    // client._get 失败时通常**返回 null**（内部吞异常打日志）而非抛出，
+    // 业务失败（error_code 非 0 / status 非 1）也是正常返回 —— 两者都必须走入队重试。
+    Map<String, dynamic>? resp;
+    var threw = false;
+    try {
+      resp = await send();
     } catch (e) {
       threw = true;
       // ignore: avoid_print
-      print('[PlayHistorySync] 上传异常 mxid=$mxid ot=$otSec err=$e');
+      print('[PlayHistorySync] 上传异常 edition=$edition mxid=$mxid ot=$otSec err=$e');
     }
     if (threw || resp == null || !KugouApiClient.isBizOk(resp)) {
       // ignore: avoid_print
       print(
-        '[PlayHistorySync] 上传失败，入队重试 mxid=$mxid ot=$otSec '
+        '[PlayHistorySync] 上传失败，入队重试 edition=$edition mxid=$mxid ot=$otSec '
         'resp=${resp == null ? 'null' : 'biz-failed'}',
       );
-      await _enqueue(mxid, otSec: otSec, pc: pc);
+      await _enqueue(edition, mxid, otSec: otSec, pc: pc);
       return;
     }
     // ignore: avoid_print
-    print('[PlayHistorySync] 上传成功 mxid=$mxid ot=$otSec pc=$pc');
+    print('[PlayHistorySync] 上传成功 edition=$edition mxid=$mxid ot=$otSec pc=$pc');
   }
 
-  /// 开关是否开启（默认开启）；每次上报前重读，设置页切换即时生效。
+  /// 上传通道是否开启（默认开启）；每次上报前重读，设置页切换即时生效。
   Future<bool> _enabled() async {
     final prefs = await SharedPreferences.getInstance();
     return prefs.getBool(_uploadEnabledPrefsKey) ?? true;
+  }
+
+  /// 当前上传通道（默认概念版）；每次上报前重读，设置页切换即时生效。
+  Future<String> _edition() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_editionPrefsKey);
+    return raw == _editionStandard ? _editionStandard : _editionConcept;
   }
 
   // ---- pending 队列（按账号隔离的 JSON 列表）----
@@ -188,7 +218,12 @@ class PlayHistorySyncService {
     return '$_pendingPrefsKeyPrefix${uid.isEmpty ? '' : '_$uid'}';
   }
 
-  Future<void> _enqueue(String mxid, {required int otSec, int? pc}) async {
+  Future<void> _enqueue(
+    String edition,
+    String mxid, {
+    required int otSec,
+    int? pc,
+  }) async {
     try {
       final prefs = await SharedPreferences.getInstance();
       final key = await _pendingKey();
@@ -197,7 +232,8 @@ class PlayHistorySyncService {
       list.removeWhere(
         (e) => e['mxid'] == mxid && e['ot'] == otSec,
       );
-      list.add({'mxid': mxid, 'ot': otSec, ?'pc': pc});
+      // 记下入队时的通道，补传时按条目自身通道发送（切设置不串线）
+      list.add({'mxid': mxid, 'ot': otSec, 'edition': edition, ?'pc': pc});
       while (list.length > _maxPending) {
         list.removeAt(0);
       }
@@ -227,17 +263,28 @@ class PlayHistorySyncService {
             ? (entry['ot'] as num).toInt()
             : int.tryParse('${entry['ot']}') ?? 0;
         final pc = entry['pc'] is num ? (entry['pc'] as num).toInt() : null;
+        // 旧版本遗留条目没有 edition：当时只可能是旧版通道，按 standard 补传
+        final edition = entry['edition'] == _editionConcept
+            ? _editionConcept
+            : _editionStandard;
+        final otParam = ot > 0 ? ot : null;
         try {
-          final resp = await KugouApiClient().uploadPlayHistory(
-            mxid,
-            playCount: pc,
-            ot: ot > 0 ? ot : null,
-          );
+          final resp = edition == _editionConcept
+              ? await KugouApiClient().uploadYouthPlayHistory(
+                  mxid,
+                  playCount: pc,
+                  ot: otParam,
+                )
+              : await KugouApiClient().uploadPlayHistory(
+                  mxid,
+                  playCount: pc,
+                  ot: otParam,
+                );
           if (resp == null || !KugouApiClient.isBizOk(resp)) {
             throw Exception('补传失败（resp=${resp == null ? 'null' : 'biz-failed'}）');
           }
           // ignore: avoid_print
-          print('[PlayHistorySync] 补传成功 mxid=$mxid ot=$ot');
+          print('[PlayHistorySync] 补传成功 edition=$edition mxid=$mxid ot=$ot');
         } catch (_) {
           // 重试条目保留原始 ot（历史记录「什么时候播的」，不是重试时间）
           remaining.add(entry);

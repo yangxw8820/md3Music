@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:dpad/dpad.dart';
@@ -12,6 +13,7 @@ import '../core/utils/app_haptics.dart';
 import '../core/utils/artwork_color_extractor.dart';
 import '../data/models/song.dart';
 import '../providers/player_provider.dart';
+import 'discover_carousel_autoplay.dart';
 import 'playing_spectrum_indicator.dart';
 import 'smart_artwork_image.dart';
 
@@ -74,6 +76,7 @@ class DiscoverSongCard extends StatefulWidget {
     this.isFavorited = false,
     this.centerT = 1.0,
     this.favoriteActionBuilder,
+    this.heroContentWidth,
   })  : isHero = true,
         onTap = null;
 
@@ -86,7 +89,8 @@ class DiscoverSongCard extends StatefulWidget {
         onFavoriteToggle = null,
         isFavorited = false,
         onTap = null,
-        favoriteActionBuilder = null;
+        favoriteActionBuilder = null,
+        heroContentWidth = null;
 
   final Song song;
 
@@ -97,6 +101,13 @@ class DiscoverSongCard extends StatefulWidget {
   final VoidCallback? onFavoriteToggle;
 
   final bool isFavorited;
+
+  /// 主位大卡内容层的固定布局宽度。
+  ///
+  /// 滑动时卡片自身宽度在连续插值；文字/按钮若跟着拿变化的约束会逐帧重排。
+  /// 由轮播按主位宽度算好后传入，内容层始终按同一宽度布局，只做透明度变化。
+  /// null = 保持旧行为（按当前卡片宽度约束布局）。
+  final double? heroContentWidth;
 
   /// 自定义右侧收藏段（可选）：专辑卡用它接入 [AlbumFavoriteButton]。
   /// 提供后不再渲染默认的心形按钮，但左侧「播放」段保持不变。
@@ -159,7 +170,7 @@ class _DiscoverSongCardState extends State<DiscoverSongCard>
       return;
     }
     unawaited(
-      ArtworkColorExtractor.extract(uri).then((color) {
+      ArtworkColorExtractor.extract(uri, maxDecodeWidth: 96).then((color) {
         if (!mounted || request != _colorRequest) return;
         setState(() => _artworkColor = color);
       }),
@@ -185,6 +196,9 @@ class _DiscoverSongCardState extends State<DiscoverSongCard>
     const rHero = DiscoverCarouselMetrics.heroRadius;
     final t = widget.centerT.clamp(0.0, 1.0);
     final radius = rSide + (rHero - rSide) * t;
+    // 内容层在主位/侧位切换阈值（0.5）处透明度正好为 0，避免 hero 挂载或
+    // 卸载的瞬间文字突现/突消；主位静止时保持完全不透明。
+    final contentOpacity = ((t - 0.5) / 0.5).clamp(0.0, 1.0);
 
     return Container(
       decoration: BoxDecoration(
@@ -199,6 +213,8 @@ class _DiscoverSongCardState extends State<DiscoverSongCard>
               isCurrentSong: isCurrentSong,
               isPlaying: isPlaying,
               isFavorited: widget.isFavorited,
+              contentOpacity: contentOpacity,
+              heroContentWidth: widget.heroContentWidth,
               onPlay: widget.onPlay!,
               onFavoriteToggle: widget.onFavoriteToggle!,
               favoriteActionBuilder: widget.favoriteActionBuilder,
@@ -217,6 +233,8 @@ class _HeroContent extends StatefulWidget {
     required this.isCurrentSong,
     required this.isPlaying,
     required this.isFavorited,
+    required this.contentOpacity,
+    required this.heroContentWidth,
     required this.onPlay,
     required this.onFavoriteToggle,
     this.favoriteActionBuilder,
@@ -227,6 +245,8 @@ class _HeroContent extends StatefulWidget {
   final bool isCurrentSong;
   final bool isPlaying;
   final bool isFavorited;
+  final double contentOpacity;
+  final double? heroContentWidth;
 
   final VoidCallback onPlay;
   final VoidCallback onFavoriteToggle;
@@ -303,6 +323,60 @@ class _HeroContentState extends State<_HeroContent>
     final isFavorited = widget.isFavorited;
     final onPlay = widget.onPlay;
     final onFavoriteToggle = widget.onFavoriteToggle;
+    final heroContentWidth = widget.heroContentWidth;
+    final content = RepaintBoundary(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        // stretch 而非 start：让子级（含操作条）拿到**确定宽度**。
+        // start 是松约束，Row+Expanded/LayoutBuilder 在这里都会拿到 0
+        // （实测按钮被压成 2px）。文字本身仍靠 Text 自身左对齐。
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            song.displayName,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.start,
+            style: textTheme.titleLarge?.copyWith(
+              fontWeight: FontWeight.w700,
+              // 压图文字用纯白 + 阴影：不依赖主题亮度，浅色/深色封面都稳
+              color: Colors.white,
+              shadows: const [
+                Shadow(
+                    blurRadius: 6,
+                    color: Colors.black54,
+                    offset: Offset(0, 1)),
+              ],
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            song.artist,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.start,
+            style: textTheme.labelLarge?.copyWith(
+              color: Colors.white.withValues(alpha: 0.92),
+              shadows: const [
+                Shadow(
+                    blurRadius: 4,
+                    color: Colors.black54,
+                    offset: Offset(0, 1)),
+              ],
+            ),
+          ),
+          const SizedBox(height: AppSpacing.md),
+          // 主操作：播放（起播唯一入口）+ 收藏（直接切换），各占一半。
+          // Column 已 stretch → 这里的宽度是确定的，Expanded 均分即可。
+          _HeroActionBar(
+            isFavorited: isFavorited,
+            onPlay: onPlay,
+            onFavoriteToggle: onFavoriteToggle,
+            favoriteActionBuilder: widget.favoriteActionBuilder,
+          ),
+        ],
+      ),
+    );
 
     return Stack(
       fit: StackFit.expand,
@@ -352,65 +426,17 @@ class _HeroContentState extends State<_HeroContent>
           ),
         // 内容层（歌名 + 歌手 + 按钮）。
         //
-        // RepaintBoundary 隔离滚动期间每帧重建的文本子树：centerT 变 → 父级
-        // 重建 → 本子树 layout，但 RepaintBoundary 内的栅格化结果缓存复用，
-        // 不重复 rasterize 文字/按钮。
+        // 滑动时卡片宽度在连续插值：内容层改用主位时的固定布局宽度（而不是
+        // 随当前宽度变化的 left/right 约束），文字折行与按钮分段因此不会
+        // 逐帧重排；卡片变窄时由外层 Container 裁剪，只做透明度淡出。
         Positioned(
           left: AppSpacing.lg,
-          right: AppSpacing.lg,
+          right: heroContentWidth == null ? AppSpacing.lg : null,
+          width: heroContentWidth,
           bottom: AppSpacing.lg,
-          child: RepaintBoundary(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              // stretch 而非 start：让子级（含操作条）拿到**确定宽度**。
-              // start 是松约束，Row+Expanded/LayoutBuilder 在这里都会拿到 0
-              // （实测按钮被压成 2px）。文字本身仍靠 Text 自身左对齐。
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  song.displayName,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.start,
-                  style: textTheme.titleLarge?.copyWith(
-                    fontWeight: FontWeight.w700,
-                    // 压图文字用纯白 + 阴影：不依赖主题亮度，浅色/深色封面都稳
-                    color: Colors.white,
-                    shadows: const [
-                      Shadow(
-                          blurRadius: 6,
-                          color: Colors.black54,
-                          offset: Offset(0, 1)),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  song.artist,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.start,
-                  style: textTheme.labelLarge?.copyWith(
-                    color: Colors.white.withValues(alpha: 0.92),
-                    shadows: const [
-                      Shadow(
-                          blurRadius: 4,
-                          color: Colors.black54,
-                          offset: Offset(0, 1)),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: AppSpacing.md),
-                // 主操作：播放（起播唯一入口）+ 收藏（直接切换），各占一半。
-                // Column 已 stretch → 这里的宽度是确定的，Expanded 均分即可。
-                _HeroActionBar(
-                  isFavorited: isFavorited,
-                  onPlay: onPlay,
-                  onFavoriteToggle: onFavoriteToggle,
-                  favoriteActionBuilder: widget.favoriteActionBuilder,
-                ),
-              ],
-            ),
+          child: Opacity(
+            opacity: widget.contentOpacity,
+            child: content,
           ),
         ),
       ],
@@ -661,6 +687,7 @@ class DiscoverSongCarousel extends StatefulWidget {
     this.favoriteActionBuilder,
     this.regionKey,
     this.onSeeMore,
+    this.autoPlayCoordinator,
   });
 
   final List<Song> songs;
@@ -685,6 +712,10 @@ class DiscoverSongCarousel extends StatefulWidget {
   /// null = 不启用末页左拉提示（调用方不需要时留空）。
   final VoidCallback? onSeeMore;
 
+  /// 发现页轮播自动切换协调器：传了就只允许「当前视口内第一个可见轮播」
+  /// 自动切卡；null 保持独立轮播（组件单测/复用场景）。
+  final DiscoverCarouselAutoPlayCoordinator? autoPlayCoordinator;
+
   @override
   State<DiscoverSongCarousel> createState() => _DiscoverSongCarouselState();
 }
@@ -694,14 +725,23 @@ class _DiscoverSongCarouselState extends State<DiscoverSongCarousel>
   /// 自动轮播间隔：10 秒切一张。
   static const Duration _autoPlayInterval = Duration(seconds: 10);
 
-  /// 自动轮播定时器。用户交互后重新计时，页面不可见时暂停。
+  /// 自动轮播定时器（一次性，动画完成后续计下一个 10 秒）。
   Timer? _autoPlayTimer;
+
+  /// 自动轮播代次：每次重启/取消都递增；旧的到点回调或动画完成回调
+  /// 发现代次已变就放弃，避免用户操作与自动翻页互相穿插。
+  int _autoPlayEpoch = 0;
 
   /// 用户是否正在拖拽（拖拽期间不自动切，避免和手势打架）。
   bool _isDragging = false;
 
   /// App 是否在前台。
   bool _appActive = true;
+
+  /// TickerMode 是否启用（页面不可见/被覆盖时为 false）；缓存在依赖变化时
+  /// 更新，避免在定时器回调里读上下文。
+  bool _tickerModeEnabled = true;
+
   /// 分页控制器。
   ///
   /// `viewportFraction = heroWidthFactor`：**每页槽位就是主卡宽度**，
@@ -738,6 +778,8 @@ class _DiscoverSongCarouselState extends State<DiscoverSongCarousel>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    widget.autoPlayCoordinator?.addListener(_onCoordinatorChanged);
+    widget.autoPlayCoordinator?.attach(this, _measureRect);
     _hintSettle = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 320),
@@ -752,33 +794,40 @@ class _DiscoverSongCarouselState extends State<DiscoverSongCarousel>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    // 首次依赖就绪后再启动。放在这里而不是 initState：需要 mounted 且
-    // 页面可见性已确定（TickerMode/Visibility 由依赖树决定）。
-    _maybeStartAutoPlay();
+    final enabled = TickerMode.valuesOf(context).enabled;
+    _tickerModeEnabled = enabled;
+    _syncAutoPlay();
   }
 
   @override
   void didUpdateWidget(covariant DiscoverSongCarousel oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.autoPlayCoordinator != widget.autoPlayCoordinator) {
+      oldWidget.autoPlayCoordinator?.removeListener(_onCoordinatorChanged);
+      oldWidget.autoPlayCoordinator?.detach(this);
+      widget.autoPlayCoordinator?.addListener(_onCoordinatorChanged);
+      widget.autoPlayCoordinator?.attach(this, _measureRect);
+      _syncAutoPlay();
+    }
     if (oldWidget.songs.length != widget.songs.length) {
       _current = 0;
       // 曲目数量变了，页码可能越界，回第一页
       if (_page.hasClients) _page.jumpToPage(0);
+      _restartAutoPlay();
     }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    // App 退到后台：停掉定时器；回前台：恢复计时。
     final active = state == AppLifecycleState.resumed;
     if (active == _appActive) return;
     _appActive = active;
-    if (active) {
-      _maybeStartAutoPlay();
-    } else {
-      _autoPlayTimer?.cancel();
-      _autoPlayTimer = null;
-    }
+    _syncAutoPlay();
+  }
+
+  void _onCoordinatorChanged() {
+    if (!mounted) return;
+    _syncAutoPlay();
   }
 
   /// 是否允许自动轮播。
@@ -787,24 +836,72 @@ class _DiscoverSongCarouselState extends State<DiscoverSongCarousel>
       mounted &&
       _appActive &&
       !_isDragging &&
-      TickerMode.valuesOf(context).enabled;
+      _tickerModeEnabled &&
+      !(widget.autoPlayCoordinator?.paused ?? false) &&
+      (widget.autoPlayCoordinator == null ||
+          widget.autoPlayCoordinator!.isActive(this));
 
-  /// 启动/重启自动轮播定时器。会先取消旧的，保证「用户交互后重新计时」。
-  void _maybeStartAutoPlay() {
+  /// 测量自身在全局坐标下的矩形，供协调器判断是否在当前视口内。
+  Rect? _measureRect() {
+    if (!mounted) return null;
+    final box = context.findRenderObject();
+    if (box is! RenderBox || !box.attached || !box.hasSize) return null;
+    return box.localToGlobal(Offset.zero) & box.size;
+  }
+
+  /// 门控状态变化（前台/拖拽/可见性/协调器归属）时同步计时器。
+  /// 只有从「不允许」变成「允许」才启动新的 10 秒倒计时；门控保持允许时
+  /// 不因无关依赖变化重置 CD。
+  bool _autoPlayAllowedLast = false;
+  void _syncAutoPlay() {
+    final allowed = _canAutoPlay;
+    if (allowed == _autoPlayAllowedLast) return;
+    _autoPlayAllowedLast = allowed;
+    if (allowed) {
+      _restartAutoPlay();
+    } else {
+      _cancelAutoPlay();
+    }
+  }
+
+  /// 取消当前倒计时并作废旧代次（旧动画完成回调/到点回调不再生效）。
+  void _cancelAutoPlay() {
     _autoPlayTimer?.cancel();
     _autoPlayTimer = null;
+    _autoPlayEpoch++;
+  }
+
+  /// 重启自动轮播：取消旧的并重新计满 10 秒。
+  void _restartAutoPlay() {
+    _cancelAutoPlay();
     if (!_canAutoPlay) return;
-    _autoPlayTimer = Timer.periodic(_autoPlayInterval, (_) {
-      if (!_canAutoPlay || !_page.hasClients) return;
+    _scheduleAutoPlayTick(_autoPlayEpoch);
+  }
+
+  void _scheduleAutoPlayTick(int epoch) {
+    _autoPlayTimer?.cancel();
+    _autoPlayTimer = Timer(_autoPlayInterval, () {
+      _autoPlayTimer = null;
+      if (epoch != _autoPlayEpoch || !_canAutoPlay || !_page.hasClients) {
+        return;
+      }
       // 到末尾循环回第一张
       final next = (_current + 1) % widget.songs.length;
-      _goToPage(next, fromAutoPlay: true);
+      _autoAdvanceToPage(next, epoch);
     });
   }
 
-  /// 用户交互（滑动/点击）后调用：重置自动轮播计时。
-  void _resetAutoPlay() {
-    if (_canAutoPlay) _maybeStartAutoPlay();
+  void _autoAdvanceToPage(int index, int epoch) {
+    final animation = _page.animateToPage(
+      index,
+      duration: const Duration(milliseconds: 500),
+      curve: Curves.easeOutCubic,
+    );
+    unawaited(animation.whenComplete(() {
+      // 用户拖拽/切换可见性会让代次失效，此时不再续计下一个 10 秒。
+      if (epoch != _autoPlayEpoch || !_canAutoPlay) return;
+      _scheduleAutoPlayTick(epoch);
+    }));
   }
 
   // ---- 末页左拉「松手查看更多」 ----
@@ -879,7 +976,9 @@ class _DiscoverSongCarouselState extends State<DiscoverSongCarousel>
 
   @override
   void dispose() {
-    _autoPlayTimer?.cancel();
+    widget.autoPlayCoordinator?.removeListener(_onCoordinatorChanged);
+    widget.autoPlayCoordinator?.detach(this);
+    _cancelAutoPlay();
     _hintSettle.dispose();
     _pullT.dispose();
     WidgetsBinding.instance.removeObserver(this);
@@ -890,13 +989,26 @@ class _DiscoverSongCarouselState extends State<DiscoverSongCarousel>
   /// 滑到指定页。
   void _goToPage(int index, {bool fromAutoPlay = false}) {
     if (!_page.hasClients) return;
-    _page.animateToPage(
-      index,
-      // 自动轮播用稍长的动画更柔和；用户操作保持干脆。
-      duration: Duration(milliseconds: fromAutoPlay ? 500 : 320),
-      curve: Curves.easeOutCubic,
-    );
-    if (!fromAutoPlay) _resetAutoPlay();
+    if (fromAutoPlay) {
+      final epoch = _autoPlayEpoch;
+      final animation = _page.animateToPage(
+        index,
+        // 自动轮播用稍长的动画更柔和；用户操作保持干脆。
+        duration: const Duration(milliseconds: 500),
+        curve: Curves.easeOutCubic,
+      );
+      unawaited(animation.whenComplete(() {
+        if (epoch != _autoPlayEpoch || !_canAutoPlay) return;
+        _scheduleAutoPlayTick(epoch);
+      }));
+    } else {
+      _restartAutoPlay();
+      _page.animateToPage(
+        index,
+        duration: const Duration(milliseconds: 320),
+        curve: Curves.easeOutCubic,
+      );
+    }
   }
 
   @override
@@ -928,6 +1040,17 @@ class _DiscoverSongCarouselState extends State<DiscoverSongCarousel>
       child: LayoutBuilder(
         builder: (context, constraints) {
           final vw = constraints.maxWidth;
+          if (widget.autoPlayCoordinator != null) {
+            // 尺寸/约束变化（旋转、分栏、字体缩放等）后帧末重算归属。
+            widget.autoPlayCoordinator!.scheduleUpdate();
+          }
+          // 主位内容层固定布局宽度：卡片宽度插值期间文字不重新折行。
+          final heroContentWidth = math.max(
+            0.0,
+            vw * DiscoverCarouselMetrics.heroWidthFactor -
+                2 * AppSpacing.xs -
+                2 * AppSpacing.lg,
+          );
           // 末卡右缘：视口居中 + hero 槽位半宽（viewportFraction 布局）
           final cardRight =
               vw / 2 + vw * DiscoverCarouselMetrics.heroWidthFactor / 2;
@@ -944,7 +1067,7 @@ class _DiscoverSongCarouselState extends State<DiscoverSongCarousel>
                   onNotification: (n) {
                     if (n.dragDetails != null) {
                       _isDragging = true;
-                      _autoPlayTimer?.cancel();
+                      _syncAutoPlay();
                       _onDragStart();
                     }
                     return false;
@@ -963,7 +1086,7 @@ class _DiscoverSongCarouselState extends State<DiscoverSongCarousel>
                         onNotification: (n) {
                           if (_isDragging) {
                             _isDragging = false;
-                            _resetAutoPlay();
+                            _syncAutoPlay();
                             _onDragEnd();
                           }
                           return false;
@@ -1015,7 +1138,13 @@ class _DiscoverSongCarouselState extends State<DiscoverSongCarousel>
                 child: FractionallySizedBox(
                   widthFactor: widthFactor,
                   heightFactor: heightFactor,
-                  child: _cardFor(songs[index], index, isHero, t),
+                  child: _cardFor(
+                    songs[index],
+                    index,
+                    isHero,
+                    t,
+                    heroContentWidth: heroContentWidth,
+                  ),
                 ),
               );
             },
@@ -1086,12 +1215,19 @@ class _DiscoverSongCarouselState extends State<DiscoverSongCarousel>
   ///
   /// [centerT] = 离中心的接近度（1=居中、0=侧位），透传给卡片用于
   /// 圆角连续插值，保证圆角与宽度同步变化。
-  Widget _cardFor(Song song, int index, bool isHero, double centerT) {
+  Widget _cardFor(
+    Song song,
+    int index,
+    bool isHero,
+    double centerT, {
+    double? heroContentWidth,
+  }) {
     Widget content = isHero
         ? DiscoverSongCard.hero(
             key: ValueKey('card-${song.id}'),
             song: song,
             centerT: centerT,
+            heroContentWidth: heroContentWidth,
             onPlay: () => widget.onPlay(index),
             onFavoriteToggle: () => widget.onFavoriteToggle?.call(index),
             favoriteActionBuilder: widget.favoriteActionBuilder == null

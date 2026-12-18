@@ -35,6 +35,30 @@ void main() {
       );
       expect(key('hash-a', 'lrc'), isNot(key('hash-a', 'krc')));
     });
+
+    test('切歌词版本后请求键不同，旧版本缓存不串味', () {
+      final auto = LyricRequestKey.forRequest(
+        identity: 'hash-a',
+        format: 'lrc',
+        songName: '同名歌曲',
+      );
+      final manual = LyricRequestKey.forRequest(
+        identity: 'hash-a',
+        format: 'lrc',
+        songName: '同名歌曲',
+        candidateKey: 'lyric-1:key-1',
+      );
+      final sameManual = LyricRequestKey.forRequest(
+        identity: 'hash-a',
+        format: 'lrc',
+        songName: '同名歌曲',
+        candidateKey: ' lyric-1:key-1 ',
+      );
+
+      expect(auto, isNot(manual));
+      expect(manual, sameManual, reason: '候选键两端空白应归一');
+      expect(manual.candidateKey, 'lyric-1:key-1');
+    });
   });
 
   group('LyricRequestDeduplicator', () {

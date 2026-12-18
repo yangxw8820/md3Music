@@ -637,7 +637,12 @@ pub fn create_request(opts: &RequestOptions) -> Result<ModuleResponse, ModuleRes
         let (sig_data, is_buffer) = opts.data.sig_data();
         let sig = match opts.encrypt_type.as_deref() {
             Some("register") => helper::signature_register_params(&params),
-            Some("web") => helper::signature_web_params(&params),
+            // 上游 signatureWebParams(params, data) 会把请求体拼进签名（H5 的 kGRequest
+            // 行为）；`/login/qr/authorize` 依赖这一点，无请求体的模块结果不变。
+            Some("web") => helper::signature_web_params_with_data(
+                &params,
+                &String::from_utf8_lossy(&sig_data),
+            ),
             _ => {
                 if opts.standard_signature {
                     helper::signature_android_params_standard(&params, &sig_data, is_buffer)

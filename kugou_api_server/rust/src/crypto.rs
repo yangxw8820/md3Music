@@ -400,3 +400,103 @@ pub fn playlist_aes_decrypt(key: &str, str_: &str) -> serde_json::Value {
     let text = String::from_utf8_lossy(&pt).into_owned();
     serde_json::from_str(&text).unwrap_or(serde_json::Value::String(text))
 }
+
+// ---------------------------------------------------------------------------
+// 概念版 H5（kg-rsa）RSA：1024-bit 模数 + 自定义块布局
+// ---------------------------------------------------------------------------
+// 上游对应 `util/crypto.js::cryptoH5RsaEncryptHex`：概念版 H5 mobileCallProtocol
+// 端点族（/youth/listen/level/rank 等）的 `p` 字段，公钥与 App 端 publicLiteRasKey
+// **不同**，仅内嵌在 H5 页面脚本里，故单独内置模数。
+const H5_CONCEPT_MODULUS_HEX: &str = concat!(
+    "B1B1EC76A1BBDBF0D18E8CD9A87E53FA3881E2F004C67C9DDA2CA677DBEFA3D61",
+    "DF8463FE12D84FF4B4699E02C9D41CAB917F5A8FB9E35580C4BDF97763A0420A4",
+    "76295D763EE10174E6F9EBF7DF8A77BA5B20CDA4EE705DEF5BBA3C88567B9656E",
+    "52C9CD5CD95CA735FF2D25F762B133273EEEB7B4F3EA8B6DA29040F3B67CD"
+);
+
+fn der_len(len: usize, out: &mut Vec<u8>) {
+    if len < 0x80 {
+        out.push(len as u8);
+    } else if len <= 0xff {
+        out.push(0x81);
+        out.push(len as u8);
+    } else {
+        out.push(0x82);
+        out.push((len >> 8) as u8);
+        out.push((len & 0xff) as u8);
+    }
+}
+
+fn der_tlv(tag: u8, content: &[u8]) -> Vec<u8> {
+    let mut out = vec![tag];
+    der_len(content.len(), &mut out);
+    out.extend_from_slice(content);
+    out
+}
+
+/// 由模数+e 生成 SPKI PEM（`rsa` crate 的 from_public_key_pem 只吃 SPKI）。
+fn h5_concept_public_pem() -> &'static str {
+    static PEM: OnceLock<String> = OnceLock::new();
+    PEM.get_or_init(|| {
+        let mut n = hex_to_bytes(H5_CONCEPT_MODULUS_HEX);
+        // INTEGER 要求正整数：最高位为 1 时补 0x00
+        if n.first().is_some_and(|b| b & 0x80 != 0) {
+            let mut with_zero = vec![0u8];
+            with_zero.extend_from_slice(&n);
+            n = with_zero;
+        }
+        let e = vec![0x01, 0x00, 0x01]; // 65537
+        let mut rsa_pub = Vec::new();
+        rsa_pub.extend_from_slice(&der_tlv(0x02, &n));
+        rsa_pub.extend_from_slice(&der_tlv(0x02, &e));
+        let rsa_pub = der_tlv(0x30, &rsa_pub);
+        // AlgorithmIdentifier: rsaEncryption + NULL
+        let alg_id = vec![
+            0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05,
+            0x00,
+        ];
+        let mut bit_str_content = vec![0x00];
+        bit_str_content.extend_from_slice(&rsa_pub);
+        let bit_str = der_tlv(0x03, &bit_str_content);
+        let mut spki = Vec::new();
+        spki.extend_from_slice(&alg_id);
+        spki.extend_from_slice(&bit_str);
+        let spki = der_tlv(0x30, &spki);
+        let b64 = base64_encode(&spki);
+        let mut pem = String::from("-----BEGIN PUBLIC KEY-----\n");
+        for chunk in b64.as_bytes().chunks(64) {
+            pem.push_str(std::str::from_utf8(chunk).unwrap_or_default());
+            pem.push('\n');
+        }
+        pem.push_str("-----END PUBLIC KEY-----");
+        pem
+    })
+}
+
+/// 概念版 H5 自定义块布局（非标准 PKCS#1 v1.5）：
+///   block[0..m-1] = 明文反转；block[m] = 0x00；block[m+1..125] = 非零随机；
+///   block[126] = 0x02；block[127] = 0x00；随后按小端装配做 raw RSA。
+/// 输出定长 256 位小写 hex。
+pub fn crypto_h5_rsa_encrypt_hex(data: &[u8]) -> String {
+    const BLOCK: usize = 128;
+    assert!(data.len() <= 117, "data length exceeds RSA-1024 block");
+    let mut block = vec![0u8; BLOCK];
+    // 先铺随机非零字节（顺序无关，后面按上游写法覆盖指定位置）
+    for byte in block.iter_mut() {
+        let mut b: u8 = 0;
+        while b == 0 {
+            b = rand::random::<u8>();
+        }
+        *byte = b;
+    }
+    for (i, byte) in data.iter().enumerate() {
+        block[data.len() - 1 - i] = *byte;
+    }
+    block[data.len()] = 0x00;
+    block[126] = 0x02;
+    block[127] = 0x00;
+    // 小端装配：整数的大端字节即整块反转
+    block.reverse();
+    let ct = rsa_raw_encrypt(h5_concept_public_pem(), &block);
+    hex_encode(&ct)
+}

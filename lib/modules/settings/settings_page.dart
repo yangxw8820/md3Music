@@ -7,7 +7,6 @@ import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRoundin
 import 'package:flutter/services.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
-import 'package:md3music/core/utils/RegionWrap.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
@@ -36,7 +35,6 @@ import '../../core/services/audio_offload_service.dart';
 import '../../core/services/volume_normalization_service.dart';
 import '../../core/services/background_image_loader.dart';
 import '../../core/services/wallpaper_video.dart';
-import '../../core/services/cache_usage_service.dart';
 import '../../core/services/car_with_service.dart';
 import '../../core/widgets/app_background.dart'
     show kDefaultWallpaperAsset, WallpaperVideoHolder;
@@ -79,6 +77,7 @@ import '../../data/repositories/song_match_repository.dart';
 import '../../providers/song_match_provider.dart';
 import '../coverflow/coverflow_source.dart';
 import '../onboarding/onboarding_page.dart';
+import '../onboarding/security_notice_page.dart';
 import '../onboarding/user_agreement_page.dart';
 import '../../providers/kugou_provider.dart';
 import '../../providers/player_provider.dart';
@@ -227,6 +226,9 @@ class _SettingsPageState extends State<SettingsPage>
   // 「听歌数据云同步」开关（默认开启：云端播放历史上传 + CSCC 真实播放上报
   // + 听歌等级累计，一个开关总控；显式关闭过的用户保持关闭）
   bool _uploadListeningDuration = true;
+  // 「播放历史上传通道」：concept = 酷狗概念版（默认）/ standard = 酷狗音乐
+  String _playHistoryUploadEdition = SettingsRepository
+      .playHistoryUploadEditionConcept;
   // 「听歌统计记录」开关（默认开启：本地听歌统计入库，与云端链路无关）
   bool _listenStatsRecordingEnabled = true;
   // 新版本提醒开关（默认开启，关闭后启动时不再查询 GitHub Release）
@@ -369,10 +371,6 @@ class _SettingsPageState extends State<SettingsPage>
   bool _depthCoverNeuralInpaint = true;
   // 深度图缓存占用（字节，仅统计可重建的分层/深度图）
   int _depthCacheBytes = 0;
-  // 缓存占用快照（总量 / 图片 / 歌曲 / 其他）与两个上限
-  CacheUsage _cacheUsage = const CacheUsage();
-  bool _cacheUsageLoading = false;
-  int _songCacheCapMb = SettingsRepository.defaultSongCacheCapMb;
   // 魅族 Flyme 状态栏歌词：仅 Flyme 设备显示（原生把歌词贴到媒体通知 tickerText 上）
   bool _flymeStatusBarLyricEnabled = false;
   bool _flymeStatusBarLyricSupported = false;
@@ -922,8 +920,6 @@ class _SettingsPageState extends State<SettingsPage>
     // 读取 3D 封面深度图缓存占用
     final depthCacheBytes = await DepthCoverService.instance.cache
         .cacheSizeBytes();
-    // 缓存上限（图片 / 歌曲各自独立配额）
-    final songCacheCapMb = await _settingsRepository.getSongCacheCapMb();
     // 读取锁屏歌词开关
     final lockScreenLyricEnabled = await _settingsRepository
         .getLockScreenLyricEnabled();
@@ -980,6 +976,8 @@ class _SettingsPageState extends State<SettingsPage>
         .getSortCollectedByLatestClick();
     final uploadListeningDuration = await _settingsRepository
         .getUploadListeningDuration();
+    final playHistoryUploadEdition = await _settingsRepository
+        .getPlayHistoryUploadEdition();
     final listenStatsRecordingEnabled = await _settingsRepository
         .getListenStatsRecordingEnabled();
     final zenCoverLongPress = await _settingsRepository.getZenCoverLongPress();
@@ -1062,6 +1060,7 @@ class _SettingsPageState extends State<SettingsPage>
       _viperTapeQualityEnabled = viperTapeQualityEnabled;
       _autoReceiveVip = autoReceiveVip;
       _uploadListeningDuration = uploadListeningDuration;
+      _playHistoryUploadEdition = playHistoryUploadEdition;
       _listenStatsRecordingEnabled = listenStatsRecordingEnabled;
       _updateReminderEnabled = updateReminderEnabled;
       _appIcon = appIcon;
@@ -1127,7 +1126,6 @@ class _SettingsPageState extends State<SettingsPage>
       _coverShadowStrength = coverShadowStrength;
       _depthCoverNeuralInpaint = depthCoverNeuralInpaint;
       _depthCacheBytes = depthCacheBytes;
-      _songCacheCapMb = songCacheCapMb;
       // 同步全局开关信号（播放页若在场即时响应；播放页 host 首次加载也读它）
       DepthCoverService.enabledSignal.value = depthCoverEnabled;
       _lockScreenLyricEnabled = lockScreenLyricEnabled;
@@ -1204,39 +1202,6 @@ class _SettingsPageState extends State<SettingsPage>
     });
     // 同步到全局开关，让已挂载的 MiniPlayer 实例实时响应
     miniPlayerSwipeSwitchEnabled.value = miniPlayerSwipeSwitch;
-    // 缓存占用要扫磁盘，放在快照 setState 之后异步刷新，不拖慢设置页首帧
-    unawaited(_refreshCacheUsage());
-  }
-
-  /// 重新统计缓存占用（图片 / 歌曲 / 其他）。
-  Future<void> _refreshCacheUsage() async {
-    if (!mounted) return;
-    setState(() => _cacheUsageLoading = true);
-    try {
-      final usage = await CacheUsageService.instance.compute();
-      if (!mounted) return;
-      setState(() {
-        _cacheUsage = usage;
-        _cacheUsageLoading = false;
-      });
-    } catch (error) {
-      debugPrint('[SettingsPage] 统计缓存占用失败：$error');
-      if (mounted) setState(() => _cacheUsageLoading = false);
-    }
-  }
-
-  /// 写入歌曲上限并立即生效；0 = 不使用歌曲缓存（关闭代理 + 清空）。
-  Future<void> _applySongCacheCap(int sizeMb) async {
-    await _settingsRepository.setSongCacheCapMb(sizeMb);
-    if (sizeMb <= 0) {
-      await CacheUsageService.instance.disableSongCache();
-      if (mounted) showToast('已关闭歌曲缓存并清空');
-    } else {
-      await CacheUsageService.instance.enableSongCache(
-        sizeMb * CacheUsageService.bytesPerMb,
-      );
-    }
-    await _refreshCacheUsage();
   }
 
   void _onAudioFocusModeChanged(AudioFocusInterruptionMode mode) {
@@ -2434,9 +2399,6 @@ class _SettingsPageState extends State<SettingsPage>
   /// `glassPillStyleOf`），填充改透明让外层成为可视层；输入行为、中文输入菜单、
   /// 清除键全部沿用原 `TextField` 真身。关闭玻璃时逐像素沿用原样式。
   Widget _buildSearchField(ColorScheme colorScheme) {
-    if (kTvBuild) {
-      return SizedBox.shrink();
-    }
     final bool glass = kLiquidGlassSupported && kLiquidGlassEnabled.value;
     final Widget field = TextField(
       controller: _searchController,
@@ -6897,6 +6859,58 @@ class _SettingsPageState extends State<SettingsPage>
             }
           },
         ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(
+            AppSpacing.lg,
+            AppSpacing.xs,
+            AppSpacing.lg,
+            AppSpacing.sm,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const SettingsSubGroupLabel('播放历史上传通道'),
+              const Gap(AppSpacing.sm),
+              // 与主题模式（浅色/深色/跟随系统）同款 M3E 互斥单选择貌。
+              // 顺序显式映射：0=酷狗概念版（默认），1=酷狗音乐（非概念版）。
+              // search-item: 播放历史上传通道 | 播放历史 上传 通道 酷狗音乐 概念版 云同步
+              M3EToggleButtonGroup(
+                actions: const [
+                  M3EToggleButtonGroupAction(
+                    label: Text('酷狗概念版'),
+                    icon: Icon(Icons.auto_awesome),
+                  ),
+                  M3EToggleButtonGroupAction(
+                    label: Text('酷狗音乐'),
+                    icon: Icon(Icons.music_note),
+                  ),
+                ],
+                selectedIndex: _playHistoryUploadEdition ==
+                        SettingsRepository.playHistoryUploadEditionStandard
+                    ? 1
+                    : 0,
+                onSelectedIndexChanged: (index) {
+                  if (index == null) return;
+                  final edition = index == 1
+                      ? SettingsRepository.playHistoryUploadEditionStandard
+                      : SettingsRepository.playHistoryUploadEditionConcept;
+                  if (edition == _playHistoryUploadEdition) return;
+                  setState(() {
+                    _playHistoryUploadEdition = edition;
+                  });
+                  _settingsRepository.setPlayHistoryUploadEdition(edition);
+                },
+              ),
+              const Gap(AppSpacing.xs),
+              Text(
+                '仅影响云端播放历史上传通道，默认酷狗概念版；切换后下一次播放上报生效。',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
         // search: 听歌统计 记录 统计 本地 听歌时长 Last.fm 计数 口径
         AppSwitchTile(
           title: const Text('听歌统计记录'),
@@ -7895,33 +7909,6 @@ class _SettingsPageState extends State<SettingsPage>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // search: 缓存 占用 大小 统计
-        _buildGroupLabel('缓存占用', colorScheme, first: true),
-        _buildCacheUsageCard(colorScheme),
-        _buildGroupLabel('缓存上限', colorScheme),
-        _buildCacheCapSlider(
-          colorScheme,
-          // search: 歌曲 缓存 上限 边听边存 关闭 不使用
-          title: '歌曲缓存上限',
-          subtitle: '在线歌曲边听边存；已缓存的歌再次播放时不走网络（0 = 不使用）',
-          valueMb: _songCacheCapMb,
-          onChanged: (value) => setState(() => _songCacheCapMb = value),
-          onChangeEnd: _applySongCacheCap,
-        ),
-        _settingsDescription(
-          context,
-          '设为 0 表示不使用该缓存：会立即清空已缓存的文件，之后不再写入'
-          '（歌曲改为直接连网播放）。'
-          '非 0 时达到上限按「最久未使用」自动清理；正在播放的歌曲不会被清理。'
-          '「其他」包含 3D 封面深度图与远程存储下载缓存，只统计、不参与上限。',
-          colorScheme,
-          padding: const EdgeInsets.fromLTRB(
-            AppSpacing.lg,
-            0,
-            AppSpacing.lg,
-            AppSpacing.sm,
-          ),
-        ),
         _buildGroupLabel('本地服务', colorScheme, first: true),
         // 原「在线音乐」页内容：本地 Rust 服务器状态与重启入口
         // search: 接口 本地服务器 api 在线音乐
@@ -7969,29 +7956,9 @@ class _SettingsPageState extends State<SettingsPage>
           ),
         ),
         _buildGroupLabel('存储维护', colorScheme),
-        // search: 图片 缓存 清除
+        // search: 缓存 清除
         ListTile(
-          title: const Text('清除图片缓存'),
-          subtitle: const Text('删除全部网络图片，封面查看时会重新下载'),
-          leading: Icon(
-            Icons.image_not_supported_outlined,
-            color: colorScheme.primary,
-          ),
-          onTap: _confirmClearImageCache,
-        ),
-        // search: 歌曲 缓存 清除 边听边存
-        ListTile(
-          title: const Text('清除歌曲缓存'),
-          subtitle: const Text('删除已缓存的在线歌曲，正在播放的不会被删除'),
-          leading: Icon(
-            Icons.music_off_outlined,
-            color: colorScheme.tertiary,
-          ),
-          onTap: _confirmClearSongCache,
-        ),
-        // search: 缓存 清除 全部
-        ListTile(
-          title: const Text('清除全部缓存'),
+          title: const Text('清除缓存'),
           leading: Icon(Icons.delete_outline, color: colorScheme.error),
           onTap: () => _showClearCacheDialog(),
         ),
@@ -8003,244 +7970,6 @@ class _SettingsPageState extends State<SettingsPage>
         ),
       ],
     );
-  }
-
-  /// 缓存占用概览卡：总量 + 图片/歌曲/其他三项明细。
-  Widget _buildCacheUsageCard(ColorScheme colorScheme) {
-    final textTheme = Theme.of(context).textTheme;
-    final usage = _cacheUsage;
-    return Container(
-      margin: const EdgeInsets.fromLTRB(
-        AppSpacing.lg,
-        0,
-        AppSpacing.lg,
-        AppSpacing.sm,
-      ),
-      padding: const EdgeInsets.all(AppSpacing.lg),
-      decoration: BoxDecoration(
-        color: colorScheme.surfaceContainerLow,
-        borderRadius: AppRadius.lgAll,
-        border: Border.all(color: colorScheme.outlineVariant.withValues(alpha: 0.4)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      '总占用',
-                      style: textTheme.bodySmall?.copyWith(
-                        color: colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      CacheUsage.formatBytes(usage.totalBytes),
-                      style: textTheme.headlineSmall?.copyWith(
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              if (_cacheUsageLoading)
-                // 刻意不用无限循环的进度指示器：设置页会被 pumpAndSettle
-                // 驱动，持续动画会让「等界面静止」的用例永远等不到静止。
-                Padding(
-                  padding: const EdgeInsets.only(top: 8, right: 8),
-                  child: Text(
-                    '统计中…',
-                    style: textTheme.labelSmall?.copyWith(
-                      color: colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                )
-              else
-                IconButton(
-                  tooltip: '重新统计',
-                  onPressed: _refreshCacheUsage,
-                  icon: const Icon(Icons.refresh, size: 20),
-                ),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.md),
-          Row(
-            children: [
-              _buildCacheStat('图片', usage.imageBytes, colorScheme.primary),
-              _buildCacheStat('歌曲', usage.songBytes, colorScheme.tertiary),
-              _buildCacheStat('其他', usage.otherBytes, colorScheme.outline),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildCacheStat(String label, int bytes, Color color) {
-    final textTheme = Theme.of(context).textTheme;
-    return Expanded(
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Container(
-            margin: const EdgeInsets.only(top: 5),
-            width: 8,
-            height: 8,
-            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-          ),
-          const SizedBox(width: 6),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  label,
-                  style: textTheme.labelSmall?.copyWith(
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
-                ),
-                Text(
-                  CacheUsage.formatBytes(bytes),
-                  style: textTheme.titleSmall,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  /// 上限滑条：拖动只改内存，松手才落盘并立即按新上限淘汰。
-  Widget _buildCacheCapSlider(
-    ColorScheme colorScheme, {
-    required String title,
-    required String subtitle,
-    required int valueMb,
-    required ValueChanged<int> onChanged,
-    required Future<void> Function(int) onChangeEnd,
-  }) {
-    final textTheme = Theme.of(context).textTheme;
-    final min = SettingsRepository.minCacheCapMb.toDouble();
-    final max = SettingsRepository.maxCacheCapMb.toDouble();
-    final value = valueMb.toDouble().clamp(min, max);
-    final divisions = ((max - min) / 100).round();
-    // 0 = 不使用该类缓存（最小值已放开到 0）
-    final label = valueMb <= 0
-        ? '不使用'
-        : valueMb >= 1024
-        ? '${(valueMb / 1024).toStringAsFixed(valueMb % 1024 == 0 ? 0 : 1)} GB'
-        : '$valueMb MB';
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(
-        AppSpacing.lg,
-        0,
-        AppSpacing.lg,
-        AppSpacing.xs,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(child: Text(title, style: textTheme.bodyLarge)),
-              Text(
-                label,
-                style: textTheme.bodyMedium?.copyWith(
-                  color: colorScheme.primary,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 2),
-          Text(
-            subtitle,
-            style: textTheme.bodySmall?.copyWith(
-              color: colorScheme.onSurfaceVariant,
-            ),
-          ),
-          kTvBuild
-              ? RemoteSlider(
-                  value: value,
-                  min: min,
-                  max: max,
-                  divisions: divisions,
-                  label: label,
-                  onChanged: (v) => onChanged(v.round()),
-                  onChangeEnd: (v) => onChangeEnd(v.round()),
-                )
-              : M3ESlider(
-                  decoration: const M3ESliderDecoration(
-                    haptic: M3EHapticFeedback.medium,
-                    hapticConfig: M3EHapticConfig.discrete(),
-                  ),
-                  value: value,
-                  min: min,
-                  max: max,
-                  divisions: divisions,
-                  label: label,
-                  onChanged: (v) => onChanged(v.round()),
-                  onChangeEnd: (v) => onChangeEnd(v.round()),
-                ),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _confirmClearImageCache() async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('清除图片缓存'),
-        content: const Text('将删除全部已缓存的网络图片，之后查看时重新下载。'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('清除'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true) return;
-    await CacheUsageService.instance.clearImageCache();
-    await _refreshCacheUsage();
-    if (mounted) showToast('已清除图片缓存');
-  }
-
-  Future<void> _confirmClearSongCache() async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('清除歌曲缓存'),
-        content: const Text('将删除已缓存的在线歌曲（正在播放的除外），之后播放会重新下载。'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('清除'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true) return;
-    await CacheUsageService.instance.clearSongCache();
-    await _refreshCacheUsage();
-    if (mounted) showToast('已清除歌曲缓存');
   }
 
   Future<void> _showDataMigrationDialog() async {
@@ -8312,12 +8041,6 @@ class _SettingsPageState extends State<SettingsPage>
       } else {
         await _settingsRepository.resetAllSettingsToDefaults();
       }
-      // 上限键也被一并删掉了：把运行时状态同步回默认值。
-      // 否则之前把上限设成 0 关掉的缓存，要等到下次启动才会恢复。
-      await CacheUsageService.instance.applyLimits(
-        imageCapMb: SettingsRepository.defaultImageCacheCapMb,
-        songCapMb: SettingsRepository.defaultSongCacheCapMb,
-      );
       showToast('所有设置已还原，登录状态已保留，请重启应用后使用', long: true);
     } catch (error) {
       showToast('还原设置失败：$error', long: true);
@@ -8379,7 +8102,7 @@ class _SettingsPageState extends State<SettingsPage>
           },
         ),
         if (Platform.isAndroid) ...[
-          // search: 图标 切换 桌面图标 图标列表 图标包 主题图标 单色 深色 红底 旧版
+          // search: 图标 切换 桌面图标 图标列表 图标包 主题图标 单色 深色 红底 墨绿 奶油 绿色 极简 旧版
           ListTile(
             title: const Text('切换图标'),
             subtitle: Text(
@@ -8502,8 +8225,25 @@ class _SettingsPageState extends State<SettingsPage>
           onTap: _showClearDiagnosticLogsDialog,
         ),
         _buildResetSettingsTile(),
-        // ③ 法律与许可：协议 → 免责 → 开源许可
+        // ③ 法律与许可：安全提示 → 协议 → 免责 → 开源许可
         _buildGroupLabel('法律与许可', colorScheme),
+        // search: 安全 安全提示 登录 密码 加密 下载 渠道 恶意 正版 官网 GitHub
+        ListTile(
+          title: const Text('安全提示'),
+          leading: const Icon(Icons.gpp_good_outlined),
+          trailing: const Icon(Icons.chevron_right, size: 18),
+          onTap: () {
+            Navigator.of(context).push(
+              MaterialPageRoute(
+                builder: (_) => SecurityNoticePage(
+                  isFirstLaunch: false,
+                  isReview: true,
+                  onAgreed: () => Navigator.of(context).pop(),
+                ),
+              ),
+            );
+          },
+        ),
         // search: 协议 条款
         ListTile(
           title: const Text('用户协议'),
@@ -8636,21 +8376,14 @@ class _SettingsPageState extends State<SettingsPage>
 
   Future<void> _doClearCache() async {
     try {
-      // 1. 清图片缓存（走 flutter_cache_manager 官方接口，索引与文件一起清）
-      await CacheUsageService.instance.clearImageCache();
-      // 清歌曲边听边存缓存：按条目删除，跳过正在播放的那首，
-      //    避免把当前播放的 .part 删掉导致代理读不到字节
-      await CacheUsageService.instance.clearSongCache();
-      // 2. 清 app 临时目录（Android 系统设置里的"清除缓存"也指这个）。
+      // 1. 清图片缓存
+      await DefaultCacheManager().emptyCache();
+      // 2. 清 app 临时目录（Android 系统设置里的"清除缓存"也指这个）
       try {
         final dir = await getTemporaryDirectory();
         if (dir.existsSync()) {
           for (final entity in dir.listSync()) {
             try {
-              final name = entity.uri.pathSegments
-                  .where((segment) => segment.isNotEmpty)
-                  .last;
-              if (entity is Directory && name == 'song_cache') continue;
               if (entity is Directory) {
                 entity.deleteSync(recursive: true);
               } else {
@@ -8667,7 +8400,7 @@ class _SettingsPageState extends State<SettingsPage>
       // 4. 重置发现页日期标志
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove('discover_last_date');
-      await _refreshCacheUsage();
+      _settingsRepository.setCacheSize(0);
     } catch (e) {
       debugPrint('Clear cache error: $e');
     }
@@ -8710,7 +8443,7 @@ class _SettingsPageState extends State<SettingsPage>
           preview: _SettingsAmStylePreview(colorScheme: colorScheme),
         ),
       ],
-    ).wrap(debugLabel: 'amStyle');
+    );
   }
 
   Widget _buildStyleCard({
@@ -8722,7 +8455,7 @@ class _SettingsPageState extends State<SettingsPage>
     required Widget preview,
   }) {
     return Expanded(
-      child: InkWell(
+      child: GestureDetector(
         onTap: onTap,
         child: AnimatedContainer(
           duration: M3ExpressiveMotion.defaultDuration,

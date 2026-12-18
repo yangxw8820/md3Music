@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:md3music/core/theme/app_theme.dart';
 import 'package:md3music/data/models/song.dart';
+import 'package:md3music/modules/discover/discover_card_shape.dart';
 import 'package:md3music/modules/personal_fm/personal_fm_core.dart';
 import 'package:md3music/modules/personal_fm/personal_fm_section.dart';
 import 'package:md3music/providers/favorites_provider.dart';
@@ -289,6 +290,8 @@ void main() {
     required _FakePlayer player,
     _FakeFavorites? favorites,
     Brightness brightness = Brightness.light,
+    DiscoverCardShape coverShape = DiscoverCardShape.rounded,
+    int coverRotation = 0,
   }) async {
     tester.view.physicalSize = const Size(400, 900);
     tester.view.devicePixelRatio = 1.0;
@@ -310,12 +313,69 @@ void main() {
               brightness: brightness,
             ),
           ),
-          home: const Scaffold(body: PersonalFmSection()),
+          home: Scaffold(
+              body: PersonalFmSection(
+                  coverShape: coverShape, coverRotation: coverRotation)),
         ),
       ),
     );
     await tester.pump();
   }
+
+  testWidgets('私人 FM 外形：默认圆角无形状裁剪；指定 gem 时当前/预告封面套用形状', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final kugou = _FakeKugou(_songs);
+    final player = _FakePlayer();
+    await pumpSection(tester, kugou: kugou, player: player);
+    expect(find.byType(ClipPath), findsNothing, reason: '默认圆角不应引入形状裁剪');
+
+    await pumpSection(
+      tester,
+      kugou: _FakeKugou(_songs),
+      player: _FakePlayer(),
+      coverShape: DiscoverCardShape.gem,
+    );
+    final clippers = tester
+        .widgetList<ClipPath>(find.byType(ClipPath))
+        .map((c) => c.clipper)
+        .whereType<DiscoverShapeClipper>()
+        .toList();
+    // 当前封面 + 接下来几张预告封面都使用同一外形。
+    expect(clippers.length, greaterThanOrEqualTo(2));
+    expect(clippers.every((c) => c.shape == DiscoverCardShape.gem), isTrue);
+    expect(tester.takeException(), isNull);
+    await drainProviderStartup(tester);
+  });
+
+  testWidgets('私人 FM 封面旋转：coverRotation 传给当前/预告封面的 clipper 与水波纹轮廓', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await pumpSection(
+      tester,
+      kugou: _FakeKugou(_songs),
+      player: _FakePlayer(),
+      coverShape: DiscoverCardShape.gem,
+      coverRotation: 90,
+    );
+    final clippers = tester
+        .widgetList<ClipPath>(find.byType(ClipPath))
+        .map((c) => c.clipper)
+        .whereType<DiscoverShapeClipper>()
+        .toList();
+    expect(clippers.length, greaterThanOrEqualTo(2));
+    expect(clippers.every((c) => c.shape == DiscoverCardShape.gem), isTrue);
+    expect(clippers.every((c) => c.rotation == 90), isTrue,
+        reason: '当前封面与预告封面都应使用同一旋转角度');
+    // 可点封面的水波纹 Material 轮廓也跟随旋转。
+    final materials = tester.widgetList<Material>(find.byType(Material));
+    final rotatedBorders = materials
+        .map((m) => m.shape)
+        .whereType<DiscoverShapeBorder>()
+        .where((b) => b.rotation == 90)
+        .toList();
+    expect(rotatedBorders, isNotEmpty);
+    expect(tester.takeException(), isNull);
+    await drainProviderStartup(tester);
+  });
 
   testWidgets('电台续到列表第二首：卡片换成那一首，播放态不翻成暂停', (tester) async {
     SharedPreferences.setMockInitialValues({});

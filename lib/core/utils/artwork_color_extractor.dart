@@ -20,7 +20,7 @@ import '../services/media_store_service.dart';
 class ArtworkColorExtractor {
   ArtworkColorExtractor._();
 
-  /// 已提取结果缓存（url → 主色）。
+  /// 已提取结果缓存（url 或 `url@解码宽度` → 主色）。
   ///
   /// 同一封面在播放器往返、反复切歌时会重复进入，避免每次重新
   /// 解码 + PaletteGenerator 分析；仅缓存成功结果（失败不缓存，
@@ -35,13 +35,21 @@ class ArtworkColorExtractor {
   /// - **本地内嵌封面**（`local://<filePath>` / `content://`）：通过
   ///   [LocalArtworkCache] 在 Isolate 中懒加载音频文件内嵌封面。
   /// - **本地磁盘封面**（`file://<path>`）：直接读取封面文件字节。
-  static Future<Color?> extract(String? url) async {
+  ///
+  /// [maxDecodeWidth] 非空时，网络封面按该宽度解码后再量化（发现页轮播卡
+  /// 只需小尺寸主色，避免多张 400×400 封面同时解码量化阻塞 UI isolate）。
+  static Future<Color?> extract(
+    String? url, {
+    int? maxDecodeWidth,
+  }) async {
     if (url == null || url.isEmpty) return null;
-    final cached = _cache[url];
+    final cacheKey =
+        maxDecodeWidth == null ? url : '$url@$maxDecodeWidth';
+    final cached = _cache[cacheKey];
     if (cached != null) return cached;
-    final palette = await loadPalette(url);
+    final palette = await loadPalette(url, maxDecodeWidth: maxDecodeWidth);
     if (palette == null) return null;
-    return _analyzePalette(palette, url);
+    return _analyzePalette(palette, cacheKey);
   }
 
   /// 加载封面并生成 [PaletteGenerator]，供「封面动态取色」与「流光背景」共用。
@@ -57,18 +65,24 @@ class ArtworkColorExtractor {
   /// 时避免全尺寸解码的内存峰值（高清照片解码可达上百 MB，低内存设备会
   /// 闪退）；取色分析的是色彩分布，缩到 480 宽足够且结果几乎不变。
   /// 任一来源加载/解码失败都返回 null（内部已捕获异常）。
-  static Future<PaletteGenerator?> loadPalette(String url) async {
+  static Future<PaletteGenerator?> loadPalette(
+    String url, {
+    int? maxDecodeWidth,
+  }) async {
     try {
       if (url.startsWith('http://') || url.startsWith('https://')) {
-        return PaletteGenerator.fromImageProvider(
-          CachedNetworkImageProvider(url),
+        final provider = CachedNetworkImageProvider(url);
+        return await PaletteGenerator.fromImageProvider(
+          maxDecodeWidth == null
+              ? provider
+              : ResizeImage(provider, width: maxDecodeWidth),
           maximumColorCount: 12,
         );
       }
       // 本地封面：统一「读字节 → ResizeImage(MemoryImage) → PaletteGenerator」
       final bytes = await _loadLocalBytes(url);
       if (bytes == null) return null;
-      return PaletteGenerator.fromImageProvider(
+      return await PaletteGenerator.fromImageProvider(
         ResizeImage(MemoryImage(bytes), width: 480),
         maximumColorCount: 12,
       );

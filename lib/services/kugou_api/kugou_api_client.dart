@@ -13,6 +13,7 @@ import '../../data/models/mv_models.dart';
 import '../../data/models/song.dart';
 import 'kugou_endpoints.dart';
 import 'kugou_models.dart';
+import 'lyric_candidate.dart';
 import 'lyric_lookup_result.dart';
 import 'comment_send_result.dart';
 import 'favorite_list_paging.dart';
@@ -32,6 +33,13 @@ enum AdClaimOutcome {
 }
 
 enum _LyricApiFailure { transient, invalidData }
+
+/// 一次歌词匹配的查询条件。
+///
+/// 惰性翻译回退要用**同一套条件**再查一次候选列表（hash 优先、歌曲名兜底），
+/// 抽成记录类型避免到处传一串可选参数。
+typedef LyricLookupSeed =
+    ({String hash, String songName, int? durationMs, String? albumAudioId});
 
 /// 播放URL请求失败在本地API边界上的可恢复分类。
 enum PlaybackUrlLocalFailure { serverBusy, serverUnavailable }
@@ -1708,12 +1716,18 @@ class KugouApiClient {
     String? songName,
     String fmt = 'lrc',
     bool decode = true,
+    int? durationMs,
+    String? albumAudioId,
+    LyricCandidate? candidate,
   }) async => (await getLyricResult(
     hash,
     accesskey: accesskey,
     songName: songName,
     fmt: fmt,
     decode: decode,
+    durationMs: durationMs,
+    albumAudioId: albumAudioId,
+    candidate: candidate,
   )).lyric;
 
   /// 保留歌词边界的传输/数据语义；通用API仍使用原nullable契约。
@@ -1723,103 +1737,207 @@ class KugouApiClient {
     String? songName,
     String fmt = 'lrc',
     bool decode = true,
+    int? durationMs,
+    String? albumAudioId,
+    LyricCandidate? candidate,
     void Function(KugouLyric lyric)? onProgress,
   }) async {
     final failures = _LyricFailureTracker();
-    if (hash.trim().isEmpty && (songName == null || songName.trim().isEmpty)) {
+    final trimmedHash = hash.trim();
+    final trimmedName = songName?.trim() ?? '';
+    if (trimmedHash.isEmpty && trimmedName.isEmpty && candidate == null) {
       return const LyricLookupResult.invalidData();
     }
-    String? lyricId;
-    String? lyricAccesskey;
-    Map<String, dynamic>? searchResult;
-    // 收集所有候选歌词。酷狗的翻译版（如 TME 中文翻译）是独立的歌词 id，
-    // 主候选（官方推荐，按 score 排序）可能只有罗马音没有翻译，需保留完整
-    // 候选列表供主候选无翻译时做翻译回退。
-    final List<Map<String, dynamic>> lyricCandidates = [];
 
-    // 从 /search/lyric 响应的 candidates 中取第一个候选，解析 lyricId/accesskey，
-    // 并保存全部候选供后续翻译回退扫描。
-    void resolveCandidate(Map<String, dynamic>? result) {
-      if (result == null) return;
-      final candidates = result['candidates'];
-      if (candidates is! List) {
-        failures.record(_LyricApiFailure.invalidData);
-        return;
-      }
-      if (candidates.isEmpty) return;
-
-      final validCandidates = <Map<String, dynamic>>[];
-      for (final candidate in candidates) {
-        if (candidate is Map<String, dynamic>) {
-          validCandidates.add(candidate);
-        } else if (candidate is Map) {
-          validCandidates.add(Map<String, dynamic>.from(candidate));
-        } else {
-          failures.record(_LyricApiFailure.invalidData);
-        }
-      }
-      if (validCandidates.isEmpty) return;
-      final first = validCandidates.first;
-      final id = first['id']?.toString();
-      if (id == null || id.isEmpty) {
-        failures.record(_LyricApiFailure.invalidData);
-        return;
-      }
-      lyricId = id;
-      lyricAccesskey = first['accesskey']?.toString();
-      lyricCandidates.addAll(validCandidates);
+    // 手动指定版本：跳过所有搜索，直接按候选 id/accesskey 取正文。
+    if (candidate != null && candidate.isUsable) {
+      return _fetchCandidateResult(
+        candidate,
+        fmt: fmt,
+        decode: decode,
+        onProgress: onProgress,
+        failures: failures,
+      );
     }
 
-    // man=yes 才会返回带翻译/罗马音的完整候选列表；man=no 只返回官方主版本，
-    // 对只有罗马音、翻译另存为独立 id 的歌曲会丢失中文翻译。
+    // 自动择优：与官方 App（及 EchoMusic）一致，先用 man=no 取「官方默认命中」
+    // 这一版，而不是把 man=yes 候选列表的第一条当成默认值。
+    final resolved = await _resolveAutoCandidate(
+      hash: trimmedHash,
+      songName: trimmedName,
+      durationMs: durationMs,
+      albumAudioId: albumAudioId,
+      failures: failures,
+    );
+    if (resolved == null) return failures.noMatchResult();
+
+    return _fetchCandidateResult(
+      resolved,
+      fmt: fmt,
+      decode: decode,
+      onProgress: onProgress,
+      failures: failures,
+      // 主候选无翻译时才按同一匹配条件惰性拉一次 man=yes 候选列表做回退，
+      // 常见情况（有翻译或无需翻译）不多发请求。
+      translationSeed: (
+        hash: trimmedHash,
+        songName: trimmedName,
+        durationMs: durationMs,
+        albumAudioId: albumAudioId,
+      ),
+    );
+  }
+
+  /// 搜索歌词候选列表（对外版本，失败与「无候选」都返回空表）。
+  ///
+  /// - [man] 为 true 时返回完整候选（含翻译/罗马音独立版本，官方推荐按 score
+  ///   排序）；为 false 时只返回官方默认命中，供播放默认路径使用。
+  /// - 命中条件用 hash 优先、keywords 兜底（本地/云盘歌曲没有官方 hash）。
+  /// - 返回列表已过滤掉缺 id/accesskey 的不可用项。
+  Future<List<LyricCandidate>> searchLyricCandidates({
+    String? hash,
+    String? keywords,
+    int? durationMs,
+    String? albumAudioId,
+    bool man = true,
+  }) => _searchLyricCandidates(
+    hash: hash,
+    keywords: keywords,
+    durationMs: durationMs,
+    albumAudioId: albumAudioId,
+    man: man,
+  );
+
+  /// [searchLyricCandidates] 的内部实现：多一个失败通道，供取词主链路区分
+  /// 「确实没有候选」与「请求失败」（前者进负缓存，后者要重试）。
+  Future<List<LyricCandidate>> _searchLyricCandidates({
+    String? hash,
+    String? keywords,
+    int? durationMs,
+    String? albumAudioId,
+    bool man = true,
+    void Function(_LyricApiFailure failure)? onFailure,
+  }) async {
+    final trimmedHash = hash?.trim().toLowerCase() ?? '';
+    final trimmedKeywords = keywords?.trim() ?? '';
+    if (trimmedHash.isEmpty && trimmedKeywords.isEmpty) return const [];
+
+    final params = <String, dynamic>{'man': man ? 'yes' : 'no'};
+    if (trimmedHash.isNotEmpty) {
+      params['hash'] = trimmedHash;
+    } else {
+      // 只传 keywords 时不携带原 hash：hash 在歌词库匹配失败时，酷狗会优先按
+      // 无效 hash 过滤，导致关键词搜索同样返回空（部分歌曲歌词空白）。
+      params['keywords'] = trimmedKeywords;
+    }
+    // 时长与专辑 id 参与匹配，能显著提高「同名不同版本」的命中准确度；
+    // 上游以毫秒为单位（与歌词版本 duration 同量纲）。
+    final duration = durationMs ?? 0;
+    if (duration > 0) params['duration'] = duration;
+    if (albumAudioId != null && albumAudioId.trim().isNotEmpty) {
+      params['album_audio_id'] = albumAudioId.trim();
+    }
+
+    final json = await _get(
+      KugouEndpoints.searchLyric,
+      queryParameters: params,
+      onLyricFailure: onFailure,
+    );
+    if (json == null) return const [];
+
+    final candidates = LyricCandidate.listFromSearchPayload(json);
+    if (candidates.isEmpty) {
+      // 空结果要区分两种语义：
+      // - 上游明确返回了空的 candidates/info 数组 → 确实没有歌词（进负缓存）；
+      // - 节点缺失或结构不是数组 → 上游数据异常（短退避后重试，不写负缓存）。
+      if (!_hasCandidateListContainer(json)) {
+        onFailure?.call(_LyricApiFailure.invalidData);
+      }
+      return const [];
+    }
+    return candidates.where((c) => c.isUsable).toList(growable: false);
+  }
+
+  /// 响应里是否存在「数组形态」的 candidates/info 节点（顶层或 data 下）。
+  static bool _hasCandidateListContainer(Map<String, dynamic> json) {
+    final data = json['data'];
+    final values = <Object?>[
+      json['candidates'],
+      json['info'],
+      if (data is Map) data['candidates'],
+      if (data is Map) data['info'],
+    ];
+    return values.any((value) => value is List);
+  }
+
+  /// 自动择优：按「hash 精确 → 失效 hash 找回 → 关键词兜底」的顺序取候选，
+  /// 每一步都用 `man=no`（官方默认命中），命中即停，避免多发请求。
+  Future<LyricCandidate?> _resolveAutoCandidate({
+    required String hash,
+    required String songName,
+    required int? durationMs,
+    required String? albumAudioId,
+    required _LyricFailureTracker failures,
+  }) async {
     // 1) 有 hash 时先精确搜索（在线歌曲通常直接命中官方歌词）
     if (hash.isNotEmpty) {
-      final byHash = await _get(
-        KugouEndpoints.searchLyric,
-        queryParameters: {'hash': hash.toLowerCase(), 'man': 'yes'},
-        onLyricFailure: failures.record,
+      final byHash = await _searchLyricCandidates(
+        hash: hash,
+        durationMs: durationMs,
+        albumAudioId: albumAudioId,
+        man: false,
+        onFailure: failures.record,
       );
-      if (byHash != null) {
-        searchResult = byHash;
-        resolveCandidate(searchResult);
+      if (byHash.isNotEmpty) return byHash.first;
+    }
+
+    // 2) hash 未命中（失效 hash）→ 歌曲搜索找回正确 hash 再查。
+    // 优先走此路径：用正确 hash 搜索通常命中官方完整版，与官方 App 一致。
+    if (hash.isNotEmpty && songName.isNotEmpty) {
+      final recoveredHash = await _recoverHashBySongSearch(songName, failures);
+      if (recoveredHash != null) {
+        final byRecovered = await _searchLyricCandidates(
+          hash: recoveredHash,
+          durationMs: durationMs,
+          albumAudioId: albumAudioId,
+          man: false,
+          onFailure: failures.record,
+        );
+        if (byRecovered.isNotEmpty) return byRecovered.first;
       }
     }
 
-    // 2) hash 搜索未命中且是失效 hash → 歌曲搜索找回正确 hash 再 hash 搜索。
-    // 优先走此路径是因为 keyword 歌词搜索可能命中无翻译版本，而用正确 hash
-    // 搜索通常命中官方完整版（含翻译），与官方 App 行为一致。
-    if (lyricId == null &&
-        hash.isNotEmpty &&
-        songName != null &&
-        songName.isNotEmpty) {
-      final recovered = await _recoverLyricIdBySongSearch(songName, failures);
-      if (recovered != null) {
-        lyricId = recovered.$1;
-        lyricAccesskey = recovered.$2;
-      }
-    }
-
-    // 3) 仍无结果（本地歌曲 hash 为空等）→ 关键词歌词搜索兜底。
-    // 只传 keywords，不携带原 hash：hash 在歌词库匹配失败时，酷狗会优先按
-    // 无效 hash 过滤导致关键词搜索同样返回空（部分歌曲歌词空白）。
-    if (lyricId == null && songName != null && songName.isNotEmpty) {
-      searchResult = await _get(
-        KugouEndpoints.searchLyric,
-        queryParameters: {'keywords': songName, 'man': 'yes'},
-        onLyricFailure: failures.record,
+    // 3) 仍无结果（本地歌曲 hash 为空等）→ 关键词歌词搜索兜底
+    if (songName.isNotEmpty) {
+      final byKeywords = await _searchLyricCandidates(
+        keywords: songName,
+        durationMs: durationMs,
+        man: false,
+        onFailure: failures.record,
       );
-      resolveCandidate(searchResult);
+      if (byKeywords.isNotEmpty) return byKeywords.first;
     }
+    return null;
+  }
 
-    if (lyricId == null) {
-      return failures.noMatchResult();
-    }
+  /// 按候选拉取正文并合并 LRC/KRC。
+  ///
+  /// `fmt='lrc'`（默认）触发并发双请求，返回同时携带两种明文的 `KugouLyric`；
+  /// 显式传 `fmt='krc'` 等非 lrc 时走单请求路径（向后兼容）。
+  /// [translationSeed] 非空时，主候选缺翻译会惰性拉一次 `man=yes` 候选列表，
+  /// 从其他版本回退补翻译（酷狗的翻译常是独立歌词 id）。
+  Future<LyricLookupResult> _fetchCandidateResult(
+    LyricCandidate candidate, {
+    required String fmt,
+    required bool decode,
+    required _LyricFailureTracker failures,
+    void Function(KugouLyric lyric)? onProgress,
+    LyricLookupSeed? translationSeed,
+  }) async {
+    final lyricId = candidate.id;
+    final lyricAccesskey = candidate.accesskey;
 
-    // 闭包内赋值使类型仍为 String?，此处已确认非空，断言收窄
-    final String resolvedLyricId = lyricId!;
-    final String? resolvedAccesskey = lyricAccesskey;
-
-    // 默认 fmt='lrc' 触发并发双请求（LRC + KRC）；显式传 fmt='krc' 走单请求路径（向后兼容）
+    // 默认 fmt='lrc' 触发并发双请求（LRC + KRC）；显式传 fmt='krc' 走单请求路径
     final bool dualRequest = (fmt == 'lrc');
 
     if (dualRequest) {
@@ -1833,8 +1951,8 @@ class KugouApiClient {
       // 并发双请求：Future.wait 同时发起，每个请求独立 try/catch 防止单点失败
       final results = await Future.wait([
         _fetchLyricContent(
-          resolvedLyricId,
-          resolvedAccesskey,
+          lyricId,
+          lyricAccesskey,
           'lrc',
           decode,
           onFailure: failures.record,
@@ -1844,8 +1962,8 @@ class KugouApiClient {
           return json;
         }),
         _fetchLyricContent(
-          resolvedLyricId,
-          resolvedAccesskey,
+          lyricId,
+          lyricAccesskey,
           'krc',
           decode,
           onFailure: failures.record,
@@ -1855,9 +1973,7 @@ class KugouApiClient {
           return json;
         }),
       ]);
-      final lrcJson = results[0];
-      final krcJson = results[1];
-      final merged = mergeLyricResponses(lrcJson, krcJson);
+      final merged = mergeLyricResponses(results[0], results[1]);
       if (!_hasLyricText(merged)) {
         failures.record(_LyricApiFailure.invalidData);
         return failures.noMatchResult();
@@ -1865,8 +1981,12 @@ class KugouApiClient {
       final validMerged = merged!;
       // 主候选无翻译（官方推荐可能只有罗马音，翻译是独立 id）→ 从其他候选回退补翻译
       final trans = validMerged.translatedContent;
-      if (trans == null || trans.trim().isEmpty) {
-        final fallback = await _resolveTranslationFallback(lyricCandidates);
+      if ((trans == null || trans.trim().isEmpty) &&
+          translationSeed != null) {
+        final fallback = await _resolveTranslationFallback(
+          seed: translationSeed,
+          primary: candidate,
+        );
         if (fallback.translation != null) {
           return LyricLookupResult.found(
             KugouLyric(
@@ -1884,8 +2004,8 @@ class KugouApiClient {
 
     // 单请求路径（显式 fmt=krc 等非 lrc 场景）
     final json = await _fetchLyricContent(
-      resolvedLyricId,
-      resolvedAccesskey,
+      lyricId,
+      lyricAccesskey,
       fmt,
       decode,
       onFailure: failures.record,
@@ -1949,11 +2069,12 @@ class KugouApiClient {
     }
   }
 
-  /// hash 找回：hash 搜索 + 关键词搜索都失败时，用歌曲搜索接口找回正确的
-  /// 酷狗 hash，再用该 hash 查一次歌词。解决歌曲条目 hash 失效导致歌词空白。
+  /// hash 找回：hash 搜索失败时，用歌曲搜索接口找回正确的酷狗 hash，
+  /// 再由调用方用该 hash 查一次歌词。解决歌曲条目 hash 失效导致歌词空白。
   ///
-  /// 返回 `(lyricId, lyricAccesskey?)`；找不到返回 null。
-  Future<(String, String?)?> _recoverLyricIdBySongSearch(
+  /// 只返回 hash，不再顺带取候选：查询条件（duration / album_audio_id / man）
+  /// 统一由调用方决定，避免这里写死 `man=yes` 与默认路径不一致。
+  Future<String?> _recoverHashBySongSearch(
     String songName,
     _LyricFailureTracker failures,
   ) async {
@@ -1987,56 +2108,60 @@ class KugouApiClient {
       }
       // 取第一首歌的 FileHash 作为正确 hash
       final correctHash = searchResult.songs.first.hash;
-      if (correctHash.isEmpty) return null;
-      final lyricSearch = await _get(
-        KugouEndpoints.searchLyric,
-        queryParameters: {'hash': correctHash.toLowerCase(), 'man': 'yes'},
-        onLyricFailure: failures.record,
-      );
-      if (lyricSearch != null) {
-        final candidates = lyricSearch['candidates'];
-        if (candidates is! List) {
-          failures.record(_LyricApiFailure.invalidData);
-          return null;
-        }
-        if (candidates.isEmpty) return null;
-        final first = candidates.first;
-        if (first is! Map) {
-          failures.record(_LyricApiFailure.invalidData);
-          return null;
-        }
-        final id = first['id']?.toString();
-        if (id != null && id.isNotEmpty) {
-          return (id, first['accesskey']?.toString());
-        }
-        failures.record(_LyricApiFailure.invalidData);
-      }
+      return correctHash.isEmpty ? null : correctHash.toLowerCase();
     } catch (_) {
       failures.record(_LyricApiFailure.invalidData);
       return null;
     }
-    return null;
   }
 
   /// 主歌词候选无中文翻译时的翻译回退。
   ///
   /// 酷狗的中文翻译（如 TME 翻译版）是独立于官方主版本的歌词 id：
   /// 官方推荐版本（score 最高）可能只带罗马音，翻译另存为其他候选。本方法
-  /// 从候选中依次拉取 KRC，解析其 [language:] 是否含整行翻译，找到第一个
-  /// 带翻译的候选即返回其翻译与罗马音，供与主歌词按时间戳合并。
+  /// 用与本次取词一致的匹配条件（[seed]）拉一次 `man=yes` 完整候选列表，
+  /// 排除主候选后依次拉取 KRC，解析其 `[language:]` 是否含整行翻译，找到
+  /// 第一个带翻译的候选即返回其翻译与罗马音，供与主歌词按时间戳合并。
   ///
+  /// [seed] 的 hash 为空（本地歌曲）时改用歌曲名做关键词检索。
   /// 返回 `(translation, roma)`，翻译为 null 表示所有候选均无翻译。
-  Future<({String? translation, String? roma})> _resolveTranslationFallback(
-    List<Map<String, dynamic>> candidates,
-  ) async {
-    if (candidates.length < 2) return (translation: null, roma: null);
-    final seen = <String>{};
-    for (final c in candidates.skip(1)) {
-      final id = c['id']?.toString();
-      if (id == null || !seen.add(id)) continue;
-      final acc = c['accesskey']?.toString();
+  ///
+  /// **探测结果按版本身份缓存**：默认路径已改为 `man=no`（一次搜索），翻译
+  /// 回退是额外的一次搜索。中文歌大多既无翻译也无罗马音，若不记住「这一版
+  /// 确实没有翻译」，同一首歌每次重取都会多打一次搜索。
+  Future<({String? translation, String? roma})> _resolveTranslationFallback({
+    required LyricLookupSeed seed,
+    required LyricCandidate primary,
+  }) async {
+    final probed = _translationProbeCache[primary.id];
+    if (probed != null) return probed;
+    // 只有「主候选之外还可能有翻译版」才值得多花一次搜索：本地歌曲靠关键词
+    // 检索，在线歌曲靠 hash，两者都没有时不发请求。
+    if (seed.hash.isEmpty && seed.songName.isEmpty) {
+      return (translation: null, roma: null);
+    }
+    final candidates = await _searchLyricCandidates(
+      hash: seed.hash.isEmpty ? null : seed.hash,
+      keywords: seed.songName.isEmpty ? null : seed.songName,
+      durationMs: seed.durationMs,
+      albumAudioId: seed.albumAudioId,
+      man: true,
+    );
+    if (candidates.length < 2) {
+      return _rememberTranslationProbe(primary.id, (translation: null, roma: null));
+    }
+
+    final seen = <String>{primary.id};
+    for (final c in candidates) {
+      if (!c.isUsable) continue;
+      if (!seen.add(c.id)) continue;
       try {
-        final krcJson = await _fetchLyricContent(id, acc, 'krc', true);
+        final krcJson = await _fetchLyricContent(
+          c.id,
+          c.accesskey,
+          'krc',
+          true,
+        );
         if (krcJson == null) continue;
         final krcContent =
             krcJson['decodeContent']?.toString() ??
@@ -2046,13 +2171,38 @@ class KugouApiClient {
         final extracted = _extractTranslationFromKrc(krcContent);
         if (extracted.translation != null &&
             extracted.translation!.isNotEmpty) {
-          return extracted;
+          return _rememberTranslationProbe(primary.id, extracted);
         }
       } catch (_) {
         // 单个候选失败不影响继续扫描其他候选
       }
     }
-    return (translation: null, roma: null);
+    return _rememberTranslationProbe(primary.id, (translation: null, roma: null));
+  }
+
+  /// 翻译探测结果的小容量缓存（键 = 主候选 id，上限 32 条）。
+  ///
+  /// 只缓存「这次探测的结论」，供同一版本重复取词时省掉一次搜索；
+  /// 版本身份（id）变化即自然失效。
+  static final Map<String, ({String? translation, String? roma})>
+  _translationProbeCache = {};
+  static const int _translationProbeCacheLimit = 32;
+
+  /// 仅测试用：清空翻译探测缓存。
+  @visibleForTesting
+  static void debugClearTranslationProbeCache() =>
+      _translationProbeCache.clear();
+
+  ({String? translation, String? roma}) _rememberTranslationProbe(
+    String id,
+    ({String? translation, String? roma}) result,
+  ) {
+    _translationProbeCache.remove(id);
+    _translationProbeCache[id] = result;
+    while (_translationProbeCache.length > _translationProbeCacheLimit) {
+      _translationProbeCache.remove(_translationProbeCache.keys.first);
+    }
+    return result;
   }
 
   /// 合并 LRC 与 KRC 两个响应，构造同时携带两种明文的 KugouLyric。
@@ -4668,6 +4818,22 @@ class KugouApiClient {
     );
   }
 
+  /// 获取用户最近听歌历史（概念版「听歌历史云同步」拉取，`/youth/playhistory/get`）。
+  ///
+  /// 与 [getUserHistory]（旧版 `/user/history`）是不同网关与协议，和
+  /// [uploadYouthPlayHistory] 组成完整双向同步。登录态由 Rust 从 Cookie 取，
+  /// 概念版固定身份与签名在 Rust 侧完成；`type`（默认 1）也由 Rust 补齐。
+  ///
+  /// [bp] 为断点游标：首次不传；之后传上一次响应 `data.bp` 原样回传。
+  /// 读操作也带 `noCache`：无 `bp` 的第一页若不绕过缓存，刚上传的记录可能看不到。
+  Future<Map<String, dynamic>?> getYouthHistory({String? bp}) async {
+    return await _get(
+      KugouEndpoints.youthPlayhistoryGet,
+      queryParameters: bp == null || bp.isEmpty ? null : {'bp': bp},
+      noCache: true,
+    );
+  }
+
   /// 获取用户听歌历史排行。
   ///
   /// [type] 0 = 最近一周前 120 首，1 = 全部累计前 120 首
@@ -4705,6 +4871,33 @@ class KugouApiClient {
     if (playCount != null) params['pc'] = playCount;
     return await _get(
       KugouEndpoints.playhistoryUpload,
+      queryParameters: params,
+      noCache: true,
+    );
+  }
+
+  /// 提交听歌历史到概念版云端（`/youth/playhistory/upload`，概念版「听歌历史云同步」）。
+  ///
+  /// 与 [uploadPlayHistory]（旧版 `/playhistory/upload`）走不同网关与协议：
+  /// - 本地 query：`mxid`（必填，MixSongID）、`ot`（**秒级**操作时间戳）、
+  ///   `pc`（可选，播放次数）；`op`（1=新增）、`type`（1=概念版手机端）由
+  ///   Rust 按原版默认值补齐，不必显式传；
+  /// - 注意参数名是 `ot` 而不是旧接口的 `time`（两套本地中继各认各的）；
+  /// - 登录态（userid/token）由 Rust 从请求 Cookie 取，固定概念版身份与签名
+  ///   也在 Rust `concept::request` 完成；
+  /// - 写操作带 `noCache`（Rust 端 `/youth/playhistory/upload` 另有 apicache 旁路）。
+  Future<Map<String, dynamic>?> uploadYouthPlayHistory(
+    String mxid, {
+    int? playCount,
+    int? ot,
+  }) async {
+    final params = <String, dynamic>{
+      'mxid': mxid,
+      'ot': ot ?? DateTime.now().millisecondsSinceEpoch ~/ 1000, // 秒级时间戳
+    };
+    if (playCount != null) params['pc'] = playCount;
+    return await _get(
+      KugouEndpoints.youthPlayhistoryUpload,
       queryParameters: params,
       noCache: true,
     );
@@ -5236,6 +5429,278 @@ class KugouApiClient {
 
   Future<Map<String, dynamic>?> getServerNow() async {
     return await _get(KugouEndpoints.serverNow);
+  }
+
+  // ==================== 概念版新增端点（clientver 11621） ====================
+  //
+  // 这些接口由 Rust 端以概念版固定身份（appid=3116 / clientver=11621、概念版盐签名）
+  // 完成签名与请求，Dart 侧只负责透传参数与解析，不做任何签名。
+  // 说明与字段契约见 docs/skills/kugou-api-compat/references/。
+
+  /// AI 免费听页面配置（`busi_vip`/首页默认 Tab 等）。只读，游客可调。
+  Future<Map<String, dynamic>?> getAiFreeConfig() async {
+    return await _get(KugouEndpoints.aiFreeConfig);
+  }
+
+  /// AI 免费听场景列表（`data.scenes[]`：scene_id/scene_name/tagid/icon）。
+  /// 注意：红心Radio / 小众Radio 的 `tagid` 是负值，走 [getAiFreeRadioSong]。
+  Future<Map<String, dynamic>?> getAiFreeScene() async {
+    return await _get(KugouEndpoints.aiFreeScene);
+  }
+
+  /// AI 免费听「做同款」输入框提示文案（data.copywriting_list）。
+  Future<Map<String, dynamic>?> getAiFreeCopywriting() async {
+    return await _get(KugouEndpoints.aiFreeCopywriting);
+  }
+
+  /// AI 免费听页面主列表 / 发现页卡片（source=2 主列表，source=1 卡片子请求）。
+  ///
+  /// 列表**不含播放地址**，只有 audio_info 等元数据；普通歌曲仍需 [getSongUrl] 取地址。
+  Future<Map<String, dynamic>?> getAiFreeRecommend({
+    int page = 1,
+    int pageSize = 6,
+    int source = 2,
+  }) async {
+    return await _post(
+      KugouEndpoints.aiFreeRecommend,
+      data: {'page': page, 'pagesize': pageSize, 'source': source},
+      noCache: true,
+    );
+  }
+
+  /// AI 免费听场景取歌（`tagid` 必须是正整数，取自 [getAiFreeScene]）。
+  Future<Map<String, dynamic>?> getAiFreeSceneSong({
+    required int tagid,
+    int pageSize = 5,
+  }) async {
+    return await _post(
+      KugouEndpoints.aiFreeSceneSong,
+      data: {'tagid': tagid, 'pagesize': pageSize},
+      noCache: true,
+    );
+  }
+
+  /// 红心Radio / 小众Radio 取歌（复用私人 FM 协议）。
+  ///
+  /// `mode=normal` 红心、`mode=small` 小众；`action=play` 时需要带上一首的
+  /// hash/songid/playtime 与本地剩余数，服务端据此决定是否补歌。
+  Future<Map<String, dynamic>?> getAiFreeRadioSong({
+    String mode = 'normal',
+    String action = 'login',
+    int remainSongcnt = 0,
+    String? hash,
+    int? songid,
+    int? playtime,
+    bool overplay = false,
+    String? curMark,
+  }) async {
+    return await _post(
+      KugouEndpoints.aiFreeRadioSong,
+      data: {
+        'mode': mode,
+        'action': action,
+        'remain_songcnt': remainSongcnt,
+        if (hash != null) 'hash': hash,
+        if (songid != null) 'songid': songid,
+        if (playtime != null) 'playtime': playtime,
+        if (overplay) 'is_overplay': true,
+        if (curMark != null) 'cur_mark': curMark,
+      },
+      noCache: true,
+    );
+  }
+
+  /// 旧 AI 推荐入口（与 [getAiFreeRecommend] 同一上游接口，默认每页 30 条）。
+  Future<Map<String, dynamic>?> getAiRecommendSong({
+    int page = 1,
+    int pageSize = 30,
+    int source = 2,
+  }) async {
+    return await _post(
+      KugouEndpoints.aiRecommendSong,
+      data: {'page': page, 'pagesize': pageSize, 'source': source},
+      noCache: true,
+    );
+  }
+
+  /// 概念版发现页推荐卡片批量代理。
+  ///
+  /// - 不传 [cards] 时取客户端完整卡片清单（无 [sourceMixsong] 会自动剔除 3007）；
+  /// - [full] 为 true 时按客户端行为循环补拉，直到卡片取全（顶层代理每轮最多回 3 张）；
+  /// - [parse] 为 true 时把每个子响应的 body 字符串解析成对象。
+  Future<Map<String, dynamic>?> getDiscoveryCards({
+    String? cards,
+    bool full = false,
+    bool parse = false,
+    String? sourceMixsong,
+    String? tagid,
+    int? page,
+    String endpoint = 'youth_recommend',
+  }) async {
+    final json = await _post(
+      KugouEndpoints.discoveryCardRecommend,
+      queryParameters: {
+        if (cards != null) 'cards': cards,
+        if (full) 'full': '1',
+        if (parse) 'parse': '1',
+        if (sourceMixsong != null) 'source_mixsong': sourceMixsong,
+        if (tagid != null) 'tagid': tagid,
+        if (page != null) 'page': page,
+        'endpoint': endpoint,
+      },
+      noCache: true,
+    );
+    return json;
+  }
+
+  /// 发现页单卡片（3001/3004/3005/3006/3007/3014/3032/3101-3107）。
+  Future<Map<String, dynamic>?> getDiscoveryCardSingle({
+    required int cardId,
+    int? pageSize,
+    String? sourceMixsong,
+    String? tagid,
+    int? page,
+  }) async {
+    return await _get(
+      KugouEndpoints.discoveryCardSingle,
+      queryParameters: {
+        'card_id': cardId,
+        if (pageSize != null) 'pagesize': pageSize,
+        if (sourceMixsong != null) 'source_mixsong': sourceMixsong,
+        if (tagid != null) 'tagid': tagid,
+        if (page != null) 'page': page,
+      },
+    );
+  }
+
+  /// 发现页「频道推荐」卡片（card 3104）。
+  Future<Map<String, dynamic>?> getDiscoveryCardChannel({
+    String biIndex = '0',
+    String label = '',
+  }) async {
+    return await _get(
+      KugouEndpoints.discoveryCardChannel,
+      queryParameters: {'bi_index': biIndex, 'label': label},
+    );
+  }
+
+  /// 发现页「概念实验室」卡片（card 3106）。
+  Future<Map<String, dynamic>?> getDiscoveryCardLab() async {
+    return await _get(KugouEndpoints.discoveryCardLab);
+  }
+
+  /// 发现页「长音频推荐」卡片（card 3105）。[albumPlaylist] 为本地专辑播放历史。
+  Future<Map<String, dynamic>?> getDiscoveryCardLongaudio({
+    List<Map<String, dynamic>> albumPlaylist = const [],
+  }) async {
+    return await _post(
+      KugouEndpoints.discoveryCardLongaudio,
+      data: {'album_playlist': albumPlaylist},
+      noCache: true,
+    );
+  }
+
+  /// 发现页「曲风盲盒·随机心动」卡片（card 3103）。
+  Future<Map<String, dynamic>?> getDiscoveryCardTag({
+    String tagid = '',
+    String sourceMixsong = '',
+  }) async {
+    return await _post(
+      KugouEndpoints.discoveryCardTag,
+      data: {'tagid': tagid, 'source_mixsong': sourceMixsong},
+      noCache: true,
+    );
+  }
+
+  /// 概念新歌速递（每批 50 条，无页码）。
+  ///
+  /// 续拉：把上一批响应的 `data.session`（或上一批首曲 songid）传给 [sinceId]，
+  /// [history] 传上一批已展示的 songid 列表可让服务端去重。
+  Future<Map<String, dynamic>?> getNewsongRecommend({
+    int refreshType = 1,
+    int sinceId = 0,
+    String? session,
+    List<String>? history,
+    int needSubscribed = 1,
+  }) async {
+    return await _post(
+      KugouEndpoints.newsongRecommend,
+      data: {
+        'refresh_type': refreshType,
+        'since_id': sinceId,
+        'need_subscribed': needSubscribed,
+        if (session != null) 'session': session,
+        if (history != null) 'history': history,
+      },
+      noCache: true,
+    );
+  }
+
+  /// 音效详情（`/get/mode/info`，需传真实 `model_id`，0 会被上游判参数不合法）。
+  Future<Map<String, dynamic>?> getModeInfo({
+    required int modelId,
+    int page = 1,
+    int pageSize = 30,
+  }) async {
+    return await _get(
+      KugouEndpoints.effectModeInfo,
+      queryParameters: {
+        'model_id': modelId,
+        'page': page,
+        'pagesize': pageSize,
+      },
+    );
+  }
+
+  /// 汽车品牌音效品牌列表。
+  Future<Map<String, dynamic>?> getEffectCarBrand() async {
+    return await _get(KugouEndpoints.effectCarBrand);
+  }
+
+  /// 汽车品牌音效列表（classify 固定 5）。
+  Future<Map<String, dynamic>?> getEffectCarBrandLists({
+    int page = 1,
+    int pageSize = 30,
+    int relId = 0,
+  }) async {
+    return await _get(
+      KugouEndpoints.effectCarBrandLists,
+      queryParameters: {'page': page, 'pagesize': pageSize, 'rel_id': relId},
+    );
+  }
+
+  /// 歌手单曲（新版，每条带作者列表，支持多歌手；`pageSize` 上限 100）。
+  Future<Map<String, dynamic>?> getArtistAudiosNew({
+    required String id,
+    String sort = 'new',
+    int page = 1,
+    int pageSize = 30,
+  }) async {
+    return await _get(
+      KugouEndpoints.artistAudiosNew,
+      queryParameters: {
+        'id': id,
+        'sort': sort,
+        'page': page,
+        'pagesize': pageSize,
+      },
+    );
+  }
+
+  /// 听书搜索（标准版综合搜索，按 `data.lists` 返回章节，可按 AlbumID 聚合专辑）。
+  Future<Map<String, dynamic>?> searchLongaudioV2({
+    required String keywords,
+    int page = 1,
+    int pageSize = 30,
+  }) async {
+    return await _get(
+      KugouEndpoints.longaudioSearchV2,
+      queryParameters: {
+        'keywords': keywords,
+        'page': page,
+        'pagesize': pageSize,
+      },
+    );
   }
 
   Future<Map<String, dynamic>?> getAlbumInfo(String albumId) async {

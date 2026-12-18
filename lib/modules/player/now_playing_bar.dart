@@ -9,6 +9,7 @@ import '../../core/remote/remote_slider.dart';
 import '../../core/theme/app_dimens.dart';
 import '../../core/theme/motion_constants.dart';
 import '../../core/utils/app_haptics.dart';
+import '../../data/models/song.dart';
 import '../../providers/favorites_provider.dart';
 import '../../providers/player_provider.dart';
 import '../../widgets/smart_artwork_image.dart';
@@ -316,6 +317,8 @@ class _NowPlayingExtras extends StatelessWidget {
   final dynamic song;
 
   IconData _loopIcon() {
+    // 心动模式在这条小栏里紧挨收藏按钮，用星星区分，避免和红心撞图标。
+    if (player.heartbeatEnabled) return Icons.auto_awesome;
     if (player.shuffleEnabled) return Icons.shuffle;
     switch (player.loopMode) {
       case AppLoopMode.one:
@@ -332,25 +335,30 @@ class _NowPlayingExtras extends StatelessWidget {
     final cs = Theme.of(context).colorScheme;
     final favorites = context.watch<FavoritesProvider>();
     final isFav = favorites.isFavorite(song.id);
+    // 云盘歌曲不显示红心（Song.supportsLibraryWrite：云盘 hash 写不进「我喜欢」）。
+    final canFavorite = song is Song && song.supportsLibraryWrite;
     return Row(
       mainAxisAlignment: MainAxisAlignment.end,
       children: [
-        IconButton(
-          tooltip: isFav ? '取消收藏' : '收藏',
-          icon: Icon(
-            isFav ? Icons.favorite : Icons.favorite_border,
-            color: isFav ? cs.primary : null,
+        if (canFavorite)
+          IconButton(
+            tooltip: isFav ? '取消收藏' : '收藏',
+            icon: Icon(
+              isFav ? Icons.favorite : Icons.favorite_border,
+              color: isFav ? cs.primary : null,
+            ),
+            onPressed: () {
+              AppHaptics.click(HapticCategory.transport);
+              favorites.toggleFavorite(song);
+            },
           ),
-          onPressed: () {
-            AppHaptics.click(HapticCategory.transport);
-            favorites.toggleFavorite(song);
-          },
-        ),
         IconButton(
           tooltip: '播放模式',
           icon: Icon(
             _loopIcon(),
-            color: player.shuffleEnabled || player.loopMode != AppLoopMode.off
+            color: player.heartbeatEnabled ||
+                player.shuffleEnabled ||
+                player.loopMode != AppLoopMode.off
                 ? cs.primary
                 : null,
           ),

@@ -253,6 +253,11 @@ class _ShimmerLoadingState extends State<ShimmerLoading>
     WidgetsBinding.instance.addObserver(this);
     kLiquidGlassEnabled.addListener(_onGlassChanged);
     _controller = AnimationController(vsync: this, duration: _period);
+    // 亮带从容器内可见位置起步：progress=0 时亮带完全在画外，中心要 ~170ms
+    // 才进入容器。走本地服务、加载极快的区块（如概念卡片），骨架常在亮带
+    // 入场前就消失了，只剩灰色外形看不到扫光。从已可见的位置起步，任何
+    // 时长的骨架都能立刻看到高光掠过；骨架存在较久的区块只是少一次空转。
+    _controller.value = 0.35;
     _syncDriver();
   }
 

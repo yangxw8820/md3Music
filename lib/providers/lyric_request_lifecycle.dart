@@ -1,25 +1,32 @@
 import '../services/kugou_api/lyric_lookup_result.dart';
 
 /// 歌词请求身份。展示代次不在此键中，避免因页面重建破坏相同请求合并。
+///
+/// [candidateKey] 是手动选定的歌词版本（`id:accesskey`）：用户切换版本后
+/// 必须视为不同请求，否则会命中旧版本的缓存。
 class LyricRequestKey {
   final String identity;
   final String format;
   final String query;
+  final String candidateKey;
 
   const LyricRequestKey({
     required this.identity,
     required this.format,
     required this.query,
+    this.candidateKey = '',
   });
 
   factory LyricRequestKey.forRequest({
     required String identity,
     required String format,
     required String? songName,
+    String? candidateKey,
   }) => LyricRequestKey(
     identity: identity.trim().toLowerCase(),
     format: format.trim().toLowerCase(),
     query: songName?.trim().toLowerCase() ?? '',
+    candidateKey: candidateKey?.trim() ?? '',
   );
 
   @override
@@ -27,10 +34,11 @@ class LyricRequestKey {
       other is LyricRequestKey &&
       identity == other.identity &&
       format == other.format &&
-      query == other.query;
+      query == other.query &&
+      candidateKey == other.candidateKey;
 
   @override
-  int get hashCode => Object.hash(identity, format, query);
+  int get hashCode => Object.hash(identity, format, query, candidateKey);
 }
 
 /// 同一歌词身份只保留一个网络/持久化读取 Future。
@@ -81,6 +89,11 @@ class LyricNotFoundCache {
   }
 
   void remove(LyricRequestKey key) => _entries.remove(key);
+
+  /// 按身份批量失效（用户切换歌词版本后，旧版本的负缓存必须一并作废）。
+  void removeWhere(bool Function(LyricRequestKey key) test) {
+    _entries.removeWhere((key, _) => test(key));
+  }
 
   void clear() => _entries.clear();
 }

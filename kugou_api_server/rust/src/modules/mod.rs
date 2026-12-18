@@ -7,6 +7,7 @@ use crate::request::{ModuleResponse, RequestOptions};
 use serde_json::{json, Value};
 
 pub mod album;
+pub mod ai_free;
 pub mod artist;
 pub mod audio;
 pub mod audio_match;
@@ -15,6 +16,7 @@ pub mod blacklist;
 pub mod comment_more;
 pub mod comment_music;
 pub mod comment_send;
+pub mod discovery_card;
 pub mod everyday;
 pub mod effects;
 pub mod extras;
@@ -32,6 +34,7 @@ pub mod login;
 pub mod longaudio;
 pub mod lyric;
 pub mod misc;
+pub mod newsong;
 pub mod pcm;
 pub mod playlist;
 pub mod rank;
@@ -88,6 +91,7 @@ pub fn register(routes: &mut Vec<(&'static str, ModuleFn)>) {
     routes.push(("/login/qr/create", login::handle_qr_create));
     routes.push(("/login/qr/check", login::handle_qr_check));
     routes.push(("/login/qr/key", login::handle_qr_key));
+    routes.push(("/login/qr/authorize", login::handle_qr_authorize));
     routes.push(("/login/token", login::handle_token));
     routes.push(("/login/device/kick", login::handle_device_kick));
     routes.push(("/login/device", login::handle_device));
@@ -95,14 +99,37 @@ pub fn register(routes: &mut Vec<(&'static str, ModuleFn)>) {
     routes.push(("/login/cellphone", login::handle_cellphone));
     routes.push(("/login", login::handle_login));
     routes.push(("/get/verify/info", verify::handle_get_verify_info));
+    routes.push(("/get/mode/info", get_model::handle_mode_info));
     routes.push(("/get/model", get_model::handle));
     routes.push(("/effects/brand/detail", effects::handle_brand_detail));
+    // 前缀匹配：/effects/car/brand/lists 必须先于 /effects/car/brand 注册。
+    routes.push(("/effects/car/brand/lists", effects::handle_car_brand_lists));
+    routes.push(("/effects/car/brand", effects::handle_car_brand));
     routes.push(("/effects/brand", effects::handle_brand));
     routes.push(("/effects/match", effects::handle_match));
     routes.push(("/effects/artist", effects::handle_artist));
     routes.push(("/import/playlist", import_playlist::handle));
     routes.push(("/verify/user/info", verify::handle_verify_user_info));
+    // 概念版 AI 免费听族（appid=3116 / clientver=11621）。
+    // 前缀匹配：/ai/recommend/song 必须先于 /ai/recommend；/ai/free/scene/song 必须先于
+    // /ai/free/scene 注册，否则会被短前缀 handler 抢先命中。
+    routes.push(("/ai/recommend/song", ai_free::handle_ai_recommend_song));
     routes.push(("/ai/recommend", extras::handle_ai_recommend));
+    routes.push(("/ai/free/config", ai_free::handle_config));
+    routes.push(("/ai/free/copywriting", ai_free::handle_copywriting));
+    routes.push(("/ai/free/recommend", ai_free::handle_recommend));
+    routes.push(("/ai/free/scene/song", ai_free::handle_scene_song));
+    routes.push(("/ai/free/scene", ai_free::handle_scene));
+    routes.push(("/ai/free/radio/song", ai_free::handle_radio_song));
+    // 概念版发现页推荐卡片族（card/v1/pxy 批量代理 + 单卡片直连）。
+    routes.push(("/discovery/card/recommend", discovery_card::handle_recommend));
+    routes.push(("/discovery/card/single", discovery_card::handle_single));
+    routes.push(("/discovery/card/channel", discovery_card::handle_channel));
+    routes.push(("/discovery/card/lab", discovery_card::handle_lab));
+    routes.push(("/discovery/card/longaudio", discovery_card::handle_longaudio));
+    routes.push(("/discovery/card/tag", discovery_card::handle_tag));
+    // 概念新歌速递（index_v3 推荐流）。
+    routes.push(("/newsong/recommend", newsong::handle_recommend));
     routes.push(("/playlist/track/all/new", playlist::handle_track_all_new));
     routes.push(("/playlist/track/all", playlist::handle_track_all));
     routes.push(("/playlist/tracks/add", playlist::handle_tracks_add));
@@ -126,6 +153,9 @@ pub fn register(routes: &mut Vec<(&'static str, ModuleFn)>) {
     routes.push(("/blacklist", blacklist::handle_edit));
     routes.push(("/user/video/collect", user::handle_video_collect));
     routes.push(("/user/video/love", user::handle_video_love));
+    // 概念版会员产品批量查询：v1 是 /v2 的同名子路径，必须先注册（前缀匹配）。
+    routes.push(("/user/batch/union/vipinfo/v1", user::handle_batch_union_vipinfo_v1));
+    routes.push(("/user/batch/union/vipinfo", user::handle_batch_union_vipinfo));
     routes.push(("/user/vip/detail", user::handle_vip_detail));
     routes.push(("/user/playlist", user::handle_playlist));
     routes.push(("/user/purchased/songs", user::handle_purchased_songs));
@@ -156,6 +186,8 @@ pub fn register(routes: &mut Vec<(&'static str, ModuleFn)>) {
     routes.push(("/listen/together/chat", listen_together::handle_chat));
     routes.push(("/listen/together/discovery", listen_together::handle_discovery));
     routes.push(("/youth/channel/song/detail", youth::handle_channel_song_detail));
+    // 前缀匹配：/youth/channel/song/list 必须先于 /youth/channel/song 注册。
+    routes.push(("/youth/channel/song/list", youth::handle_channel_song_list));
     routes.push(("/youth/channel/song", youth::handle_channel_song));
     routes.push(("/youth/channel/similar", youth::handle_channel_similar));
     routes.push(("/youth/channel/detail", youth::handle_channel_detail));
@@ -167,6 +199,13 @@ pub fn register(routes: &mut Vec<(&'static str, ModuleFn)>) {
     routes.push(("/youth/dynamic/recent", youth::handle_dynamic_recent));
     routes.push(("/youth/dynamic", youth::handle_dynamic));
     routes.push(("/youth/listen/song", youth::handle_listen_song));
+    // 概念版听歌排行（周榜/总榜/总数）与听歌历史云同步：均为 clientver 11621 的独立协议。
+    // 前缀匹配：/youth/listen/rank/total 必须先于 /youth/listen/rank 注册。
+    routes.push(("/youth/listen/rank/total", youth::handle_listen_rank_total));
+    routes.push(("/youth/listen/rank", youth::handle_listen_rank));
+    routes.push(("/youth/listen/level/rank", youth::handle_listen_level_rank));
+    routes.push(("/youth/playhistory/upload", youth::handle_playhistory_upload));
+    routes.push(("/youth/playhistory/get", youth::handle_playhistory_get));
     routes.push(("/youth/month/vip/record", youth::handle_month_vip_record));
     routes.push(("/youth/union/vip", youth::handle_union_vip));
     routes.push(("/youth/user/song", youth::handle_user_song));
@@ -195,6 +234,7 @@ pub fn register(routes: &mut Vec<(&'static str, ModuleFn)>) {
     routes.push(("/longaudio/album/audios", longaudio::handle_album_audios));
     routes.push(("/longaudio/album/list", longaudio::handle_album_list));
     routes.push(("/longaudio/tag/list", longaudio::handle_tag_list));
+    routes.push(("/longaudio/search", longaudio::handle_search));
     routes.push(("/pc/diantai", fm::handle_pc_diantai));
     routes.push(("/personal/fm", fm::handle_personal_fm));
     routes.push(("/playhistory/upload", extras::handle_playhistory_upload));
@@ -288,6 +328,8 @@ pub fn register(routes: &mut Vec<(&'static str, ModuleFn)>) {
     routes.push(("/artist/follow/newsongs", artist::handle_follow_newsongs));
     routes.push(("/artist/honour", artist::handle_honour));
     routes.push(("/artist/albums", artist::handle_albums));
+    // 前缀匹配：/artist/audios/new 必须先于 /artist/audios 注册。
+    routes.push(("/artist/audios/new", artist::handle_audios_new));
     routes.push(("/artist/audios", artist::handle_audios));
     routes.push(("/artist/videos", artist::handle_videos));
     routes.push(("/artist/lists", artist::handle_lists));

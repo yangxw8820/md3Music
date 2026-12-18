@@ -314,11 +314,16 @@ class NavigationDock extends StatelessWidget {
     required this.destinations,
     required this.selectedIndex,
     required this.onSelected,
+    this.style,
   });
 
   final List<NavigationDockDestination> destinations;
   final int selectedIndex;
   final ValueChanged<int> onSelected;
+
+  /// MD3Music fork: 条体玻璃样式覆盖。null = 沿用 `LiquidGlassStyle.pill`
+  /// 预设（与接入前逐像素一致）；应用侧传入自定义档参数即可让底栏跟随。
+  final LiquidGlassStyle? style;
 
   static double heightOf(BuildContext context) {
     return _barHeight +
@@ -363,6 +368,7 @@ class NavigationDock extends StatelessWidget {
                       destinations: destinations,
                       selectedIndex: selectedIndex,
                       onSelected: onSelected,
+                      style: style,
                     ),
                   ),
                 ),
@@ -877,11 +883,15 @@ class FloatingNavigationBar extends StatefulWidget {
     required this.destinations,
     required this.selectedIndex,
     required this.onSelected,
+    this.style,
   });
 
   final List<NavigationDockDestination> destinations;
   final int selectedIndex;
   final ValueChanged<int> onSelected;
+
+  /// MD3Music fork: 见 [NavigationDock.style]，透传给条体玻璃面板。
+  final LiquidGlassStyle? style;
 
   @override
   State<FloatingNavigationBar> createState() => _FloatingNavigationBarState();
@@ -1271,7 +1281,8 @@ class _FloatingNavigationBarState extends State<FloatingNavigationBar>
         LiquidGlassScope.qualityOf(context) == LiquidGlassQuality.ultra;
     final bar = _DockSurface(
       glass: glass,
-      style: LiquidGlassStyle.pill(colorScheme),
+      // MD3Music fork: 自定义档参数随 style 下发；null 时回落 pill 预设。
+      style: widget.style ?? LiquidGlassStyle.pill(colorScheme),
       glow: _touchGlow,
       child: Surface(
         color: glass

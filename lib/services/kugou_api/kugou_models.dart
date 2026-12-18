@@ -4030,7 +4030,8 @@ class KugouHistorySnapshot {
         // 单条解析失败跳过，不影响整页
       }
     }
-    // 翻页游标：响应未文档化，多候选防御式提取（实调确认后可收窄）
+    // 翻页游标：旧接口 `/user/history` 响应未文档化，多候选防御式提取；
+    // 概念版 `/youth/playhistory/get` 明确有 data.bp（实调后可收窄候选）。
     String? nextBp;
     for (final scope in <Map<String, dynamic>>[dataMap, json]) {
       for (final key in const ['bp', 'next_bp', 'nextBp', 'cursor']) {
@@ -4044,6 +4045,23 @@ class KugouHistorySnapshot {
       }
       if (nextBp != null) break;
     }
+    // `has_more` 明确为 0/false 时不再把 bp 当下一页游标（概念版可能始终回传 bp）。
+    // 旧接口该字段为 1/缺失；缺失时维持原有「有 bp 即认为还有更多」的行为。
+    bool? hasMore;
+    for (final scope in <Map<String, dynamic>>[dataMap, json]) {
+      final v = scope['has_more'];
+      if (v == null) continue;
+      if (v is bool) {
+        hasMore = v;
+        break;
+      }
+      final n = v is num ? v.toInt() : int.tryParse('$v');
+      if (n != null) {
+        hasMore = n != 0;
+        break;
+      }
+    }
+    if (hasMore == false) nextBp = null;
     return KugouHistorySnapshot(entries: entries, nextBp: nextBp, ok: ok);
   }
 }

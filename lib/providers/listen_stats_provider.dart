@@ -1,12 +1,16 @@
 import 'package:flutter/foundation.dart';
 
 import '../data/models/song.dart';
+import '../data/repositories/settings_repository.dart';
 import '../services/kugou_api/kugou_api_client.dart';
 import '../services/kugou_api/kugou_models.dart';
 
 /// 云端听歌统计的跨页状态源。
 ///
-/// **数据源 = `/user/history`（云端播放历史），排行由历史条目聚合派生**。
+/// **数据源 = 云端播放历史，排行由历史条目聚合派生**。读取数据源由
+/// 设置项 `settings_play_history_read_source` 决定（独立于上传通道）：
+/// - `concept`（默认）：概念版 `/youth/playhistory/get`（与概念版上传双向同步）；
+/// - `standard`：旧版 `/user/history`。
 ///
 /// 为什么不用 listenservice 榜单（`/user/listen`）：2026-10-11 实机核对确认
 /// 它不消费 `/playhistory/upload` 的上传 —— 周榜恒空、全量榜快照停在
@@ -20,6 +24,39 @@ import '../services/kugou_api/kugou_models.dart';
 /// 与 KugouProvider 联动（app.dart 的 ChangeNotifierProxyProvider）：
 /// 登录态/账号变化时清空缓存，防止跨账号串状态。
 class ListenStatsProvider extends ChangeNotifier {
+  ListenStatsProvider() {
+    // 启动即同步读一次读取源，保证历史页首次 build 的按钮显示正确。
+    // ignore: discarded_futures
+    _syncReadSource();
+  }
+
+  String get historyReadSource => _historyReadSource;
+
+  bool get historyReadSourceIsConcept =>
+      _historyReadSource == SettingsRepository.playHistoryReadSourceConcept;
+
+  /// 切换读取数据源（概念版 ⇄ 酷狗音乐）：持久化并清空缓存，随后由调用方
+  /// （或 loadHistory）按新源重新拉取。
+  Future<String> switchHistorySource() async {
+    final current = await _settingsRepository.getPlayHistoryReadSource();
+    final next = current == SettingsRepository.playHistoryReadSourceStandard
+        ? SettingsRepository.playHistoryReadSourceConcept
+        : SettingsRepository.playHistoryReadSourceStandard;
+    await _settingsRepository.setPlayHistoryReadSource(next);
+    _historyReadSource = next;
+    reset();
+    return next;
+  }
+
+  /// 读取设置里的读取源；若与当前不同则清空缓存并返回 true（调用方按强制
+  /// 刷新处理）。外部改动 prefs（或切换后）都能被感知。
+  Future<bool> _syncReadSource() async {
+    final source = await _settingsRepository.getPlayHistoryReadSource();
+    if (source == _historyReadSource) return false;
+    _historyReadSource = source;
+    _clearData();
+    return true;
+  }
   /// 排行/统计聚合最多翻取的历史页数（每页 100 条，3 页 = 300 首）。
   ///
   /// 越深越全但越慢；300 首对个人排行/歌手聚合已足够（官方账号常见
@@ -30,6 +67,14 @@ class ListenStatsProvider extends ChangeNotifier {
   static const int recentWeekSeconds = 7 * 24 * 3600;
 
   final KugouApiClient _apiClient = KugouApiClient();
+  final SettingsRepository _settingsRepository = SettingsRepository();
+
+  /// 当前历史读取数据源（默认概念版）；UI 按钮据此显示当前源。
+  String _historyReadSource = SettingsRepository.playHistoryReadSourceConcept;
+
+  /// 数据请求代次：切换数据源/清空缓存时自增，旧代次的迟到响应直接丢弃，
+  /// 防止旧源的条目/错误写回新源的状态。
+  int _fetchEpoch = 0;
 
   final Map<int, _RankingBucket> _rankings = {
     0: _RankingBucket(),
@@ -74,6 +119,10 @@ class ListenStatsProvider extends ChangeNotifier {
   ///
   /// [force] true 时强制重拉历史（进页刷新）；false 时复用已有页。
   Future<void> loadRanking(int type, {bool force = false}) async {
+    if (await _syncReadSource()) {
+      force = true;
+      notifyListeners();
+    }
     // 两份排行同源，正在拉取时共享同一 Future（防并发重复请求）
     final existing = _bucketOf(type).inFlight ?? _bucketOf(1 - type).inFlight;
     if (existing != null) return existing;
@@ -87,6 +136,7 @@ class ListenStatsProvider extends ChangeNotifier {
   }
 
   Future<void> _doFetchRankings({required bool force}) async {
+    final epoch = _fetchEpoch;
     for (final b in _rankings.values) {
       b.loading = true;
       b.error = null;
@@ -94,6 +144,7 @@ class ListenStatsProvider extends ChangeNotifier {
     notifyListeners();
     try {
       await _ensureHistoryPages(force: force);
+      if (epoch != _fetchEpoch) return;
       if (_historyError != null) {
         for (final b in _rankings.values) {
           b.error = _historyError;
@@ -105,15 +156,18 @@ class ListenStatsProvider extends ChangeNotifier {
         }
       }
     } catch (e) {
+      if (epoch != _fetchEpoch) return;
       for (final b in _rankings.values) {
         b.error = e;
       }
     } finally {
-      for (final b in _rankings.values) {
-        b.loading = false;
-        b.inFlight = null;
+      if (epoch == _fetchEpoch) {
+        for (final b in _rankings.values) {
+          b.loading = false;
+          b.inFlight = null;
+        }
+        notifyListeners();
       }
-      notifyListeners();
     }
   }
 
@@ -199,9 +253,13 @@ class ListenStatsProvider extends ChangeNotifier {
       _historyLoaded && _historyNextBp != null && _historyNextBp!.isNotEmpty;
 
   /// 拉取第一页（已加载过且非强制时复用缓存）。
-  Future<void> loadHistory({bool force = false}) {
+  Future<void> loadHistory({bool force = false}) async {
+    if (await _syncReadSource()) {
+      force = true;
+      notifyListeners();
+    }
     if (!force) {
-      if (_historyLoaded) return Future.value();
+      if (_historyLoaded) return;
       final f = _historyInFlight;
       if (f != null) return f;
     }
@@ -212,9 +270,13 @@ class ListenStatsProvider extends ChangeNotifier {
   }
 
   /// 加载下一页（bp 游标翻页；无游标时为空操作）。
-  Future<void> loadMoreHistory() {
+  Future<void> loadMoreHistory() async {
+    if (await _syncReadSource()) {
+      notifyListeners();
+      return loadHistory(force: true);
+    }
     if (_historyLoading || !_historyLoaded || !historyHasMore) {
-      return Future.value();
+      return;
     }
     if (_historyInFlight != null) return _historyInFlight!;
     final future = _doFetchHistory(force: false);
@@ -223,12 +285,17 @@ class ListenStatsProvider extends ChangeNotifier {
   }
 
   Future<void> _doFetchHistory({required bool force}) async {
+    final epoch = _fetchEpoch;
+    final source = _historyReadSource;
     _historyLoading = true;
     _historyError = null;
     notifyListeners();
     try {
       final bp = force ? null : _historyNextBp;
-      final resp = await _apiClient.getUserHistory(bp: bp);
+      final resp = source == SettingsRepository.playHistoryReadSourceConcept
+          ? await _apiClient.getYouthHistory(bp: bp)
+          : await _apiClient.getUserHistory(bp: bp);
+      if (epoch != _fetchEpoch) return; // 已被切换数据源/重置淘汰
       final snapshot =
           resp == null ? null : KugouHistorySnapshot.fromJson(resp);
       if (snapshot == null || !snapshot.ok) {
@@ -255,11 +322,13 @@ class ListenStatsProvider extends ChangeNotifier {
         if (snapshot.entries.isEmpty) _historyNextBp = null;
       }
     } catch (e) {
-      _historyError = e;
+      if (epoch == _fetchEpoch) _historyError = e;
     } finally {
-      _historyLoading = false;
-      _historyInFlight = null;
-      notifyListeners();
+      if (epoch == _fetchEpoch) {
+        _historyLoading = false;
+        _historyInFlight = null;
+        notifyListeners();
+      }
     }
   }
 
@@ -288,8 +357,9 @@ class ListenStatsProvider extends ChangeNotifier {
         historyEntries: _historyEntries,
       );
 
-  /// 清空全部缓存（登录/登出/换号时由 syncLoginState 触发）。
-  void reset() {
+  /// 清空全部数据缓存（不通知）并作废在途请求；读取源保持不变。
+  void _clearData() {
+    _fetchEpoch += 1;
     for (final b in _rankings.values) {
       b.clear();
     }
@@ -300,6 +370,11 @@ class ListenStatsProvider extends ChangeNotifier {
     _historyLoaded = false;
     _historyError = null;
     _historyInFlight = null;
+  }
+
+  /// 清空全部缓存（登录/登出/换号、切换读取数据源时触发）。
+  void reset() {
+    _clearData();
     notifyListeners();
   }
 }

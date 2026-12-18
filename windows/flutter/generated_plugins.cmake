@@ -10,8 +10,8 @@ list(APPEND FLUTTER_PLUGIN_LIST
   just_audio_windows
   permission_handler_windows
   record_windows
-  share_plus
   url_launcher_windows
+  share_plus
   video_player_win
 )
 

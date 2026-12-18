@@ -169,6 +169,20 @@ class Song {
     return '$minutes:$seconds';
   }
 
+  /// 是否支持「写回用户曲库」的两类操作：红心收藏（写「我喜欢」歌单）
+  /// 与添加到歌单（写用户歌单）。
+  ///
+  /// 云盘歌曲（[isCloud]）虽然 [isOnline] 也为 true（走 `/user/cloud/url` 取流），
+  /// 但它的 [id] 是云盘**文件 hash**，不是官方曲库 hash。上游的收藏与加歌单
+  /// 都按官方 hash / fileid 索引：云盘 hash 写进去既不会入库，「我喜欢」与
+  /// 目标歌单里也永远刷不出这条记录——是纯粹的无效操作。故这两类入口对云盘
+  /// 歌曲一律不出现（与本仓库「不适用就不给入口」的既有口径一致，见 MV /
+  /// 成绩单对云盘的同类门控）。
+  ///
+  /// 本地歌曲不在本标志的管辖范围：它们走 [LocalFavoritesProvider] 写本机，
+  /// 与云端写无关。
+  bool get supportsLibraryWrite => !isCloud;
+
   /// 用于 UI 显示的标题——剥离常见音频文件扩展名后缀。
   ///
   /// 酷狗 API 返回的 `songname`/`FileName` 字段有时带 `.mp3`/`.flac` 等后缀，

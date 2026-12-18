@@ -15,6 +15,7 @@ import 'bottom_chrome_dimens.dart';
 import 'bottom_chrome_scope.dart';
 import 'bottom_chrome_sink.dart';
 import '../glass/glass_mode.dart';
+import '../glass/glass_style.dart';
 import '../glass/glass_tab_glyphs.dart';
 import '../theme/motion_constants.dart';
 import 'glass_dock_raise.dart';
@@ -1385,21 +1386,27 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold>
     // 把这一份几何发布给另外两个消费端（胶囊真身 / 形态交棒浮层）：
     // 三端读同一份，位置才不会差出一条缝（见 glassDockRowSlot 的说明）。
     glassDockRowSlot = row;
-    final Widget dock = prismThemed(
-      context,
-      prism.NavigationDock(
-        destinations: [
-          for (int i = 0; i < widget.destinations.length; i++)
-            prism.NavigationDockDestination(
-              // 拿不到 tab id 时（单测直接 pump 本组件）回落兜底图标。
-              glyph: glassGlyphForTab(
-                i < tabIds.length ? tabIds[i] : 'default',
+    // 自定义档拖动参数时只让 Dock 局部重建，玻璃样式即时跟随；几何发布
+    // （glassDockRowSlot / glassDockSlotHeight）在 builder 之外，不受影响。
+    final Widget dock = ValueListenableBuilder<GlassStyleOverrides>(
+      valueListenable: kGlassStyleOverrides,
+      builder: (context, _, _) => prismThemed(
+        context,
+        prism.NavigationDock(
+          destinations: [
+            for (int i = 0; i < widget.destinations.length; i++)
+              prism.NavigationDockDestination(
+                // 拿不到 tab id 时（单测直接 pump 本组件）回落兜底图标。
+                glyph: glassGlyphForTab(
+                  i < tabIds.length ? tabIds[i] : 'default',
+                ),
+                label: widget.destinations[i].label,
               ),
-              label: widget.destinations[i].label,
-            ),
-        ],
-        selectedIndex: widget.selectedIndex,
-        onSelected: _handleDestinationSelected,
+          ],
+          selectedIndex: widget.selectedIndex,
+          onSelected: _handleDestinationSelected,
+          style: glassPillStyleOf(context),
+        ),
       ),
     );
     final Widget positionedDock = row.active

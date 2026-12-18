@@ -2305,3 +2305,230 @@ fn enc(s: &str) -> String {
 }
 
 
+
+// ---------------------------------------------------------------------------
+// 概念版（clientver 11621）同步：路由注册、前缀顺序与协议构造回归
+// 对应上游 2026-11-21 ~ 2026-12-05 的 ai_free / discovery_card / newsong / youth 端点族
+// ---------------------------------------------------------------------------
+
+/// 本次同步新增的路由必须全部注册，且「更具体的路由」先于短前缀注册。
+#[test]
+fn concept_routes_registered_and_ordered() {
+    use kugou_server::modules::{register, ModuleFn};
+    let mut routes: Vec<(&'static str, ModuleFn)> = Vec::new();
+    register(&mut routes);
+    let paths: Vec<&str> = routes.iter().map(|(p, _)| *p).collect();
+
+    let added = [
+        "/ai/free/config",
+        "/ai/free/copywriting",
+        "/ai/free/recommend",
+        "/ai/free/scene",
+        "/ai/free/scene/song",
+        "/ai/free/radio/song",
+        "/ai/recommend/song",
+        "/discovery/card/recommend",
+        "/discovery/card/single",
+        "/discovery/card/channel",
+        "/discovery/card/lab",
+        "/discovery/card/longaudio",
+        "/discovery/card/tag",
+        "/newsong/recommend",
+        "/youth/channel/song/list",
+        "/youth/listen/rank",
+        "/youth/listen/rank/total",
+        "/youth/listen/level/rank",
+        "/youth/playhistory/upload",
+        "/youth/playhistory/get",
+        "/user/batch/union/vipinfo",
+        "/user/batch/union/vipinfo/v1",
+        "/get/mode/info",
+        "/effects/car/brand",
+        "/effects/car/brand/lists",
+        "/artist/audios/new",
+        "/login/qr/authorize",
+        "/longaudio/search",
+    ];
+    for route in added {
+        assert!(paths.contains(&route), "{route} 未注册");
+    }
+
+    // 每对 (具体路由, 会被它遮蔽的短前缀) —— 具体路由必须排在前面
+    let ordered_pairs = [
+        ("/youth/listen/rank/total", "/youth/listen/rank"),
+        ("/youth/channel/song/list", "/youth/channel/song"),
+        ("/ai/free/scene/song", "/ai/free/scene"),
+        ("/ai/recommend/song", "/ai/recommend"),
+        ("/user/batch/union/vipinfo/v1", "/user/batch/union/vipinfo"),
+        ("/effects/car/brand/lists", "/effects/car/brand"),
+        ("/artist/audios/new", "/artist/audios"),
+        ("/discovery/card/recommend", "/discovery/card"),
+    ];
+    for (specific, short) in ordered_pairs {
+        let si = paths.iter().position(|p| *p == specific);
+        let bi = paths.iter().position(|p| *p == short);
+        assert!(si.is_some(), "{specific} 未注册");
+        if let Some(bi) = bi {
+            assert!(
+                si.unwrap() < bi,
+                "{short} 注册在 {specific} 之前，前缀匹配会先命中前者"
+            );
+        }
+    }
+}
+
+/// `u_info` 必须是 AES-256-CBC/PKCS7(`{"token":token}`) 的 hex，且能原样解回。
+/// 上游 `personal_fm.js::buildUInfo` 同一算法，key/iv 固定。
+#[test]
+fn concept_u_info_encrypts_and_roundtrips() {
+    use kugou_server::concept;
+
+    assert_eq!(concept::u_info(""), "", "无 token 时不得上报 u_info");
+
+    let hex = concept::u_info("token-abc");
+    assert!(!hex.is_empty());
+    assert_eq!(hex.len() % 32, 0, "AES 密文 hex 长度必须是块长的整数倍");
+    assert!(hex.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+
+    let plain = kugou_server::crypto::aes_cbc_decrypt(
+        b"269b560a2955ee7c8aeeeefaafe136da",
+        b"6a74a4b145d6a017",
+        &kugou_server::crypto::hex_to_bytes(&hex),
+    );
+    let text = String::from_utf8_lossy(&plain).into_owned();
+    assert_eq!(text, r#"{"token":"token-abc"}"#);
+}
+
+/// 概念版 H5 RSA（kg-rsa 自定义块布局）输出定长 256 位小写 hex。
+#[test]
+fn concept_h5_rsa_output_shape() {
+    use kugou_server::crypto::crypto_h5_rsa_encrypt_hex;
+    let hex = crypto_h5_rsa_encrypt_hex(br#"{"clienttime":"1","key":"abcdefghijklmnop"}"#.as_slice());
+    assert_eq!(hex.len(), 256, "1024-bit 模数必须输出 256 位 hex");
+    assert!(hex.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+}
+
+/// 发现页卡片清单必须与客户端一致（14 张，缺一张会导致发现页少一块）。
+#[test]
+fn discovery_card_list_matches_client() {
+    use kugou_server::modules::discovery_card::card_ids;
+    let ids = card_ids();
+    assert_eq!(ids.len(), 14);
+    assert_eq!(ids.first(), Some(&3007));
+    assert_eq!(ids.last(), Some(&3107));
+    assert!(ids.contains(&3103), "曲风盲盒 3103 不得缺失");
+}
+
+/// 概念版同步的**实网**冒烟（默认 ignore，手动跑）：
+/// ```text
+/// cargo test --test smoke -- --ignored concept_live_smoke --nocapture
+/// ```
+/// 只覆盖无需登录的只读端点 + 两条「缺登录态必须快速失败」的端点，
+/// 用来在真实上游上确认签名/身份常量没有写错（本地单测无法覆盖网络协议）。
+#[test]
+#[ignore]
+fn concept_live_smoke() {
+    let _guard = SERVER_LOCK.lock().unwrap();
+    let port: u16 = 18093;
+    let dir_path = std::env::temp_dir().join("kugou_smoke_concept").to_string_lossy().into_owned();
+    std::fs::create_dir_all(&dir_path).unwrap();
+    assert_eq!(kugou_server::server::start(port, dir_path), Some(port));
+
+    // 实网请求上游可能慢于 `tcp_request` 的 5s 读超时（超时只会得到空串），
+    // 这里用 30s 的本地版本，避免把"上游慢"误判成"签名错"。
+    fn slow_request(port: u16, raw: &str) -> String {
+        use std::io::{Read, Write};
+        let mut stream =
+            std::net::TcpStream::connect(format!("127.0.0.1:{port}")).expect("connect");
+        stream.write_all(raw.as_bytes()).expect("write request");
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(30)))
+            .expect("timeout");
+        let mut buf = String::new();
+        let _ = stream.read_to_string(&mut buf);
+        buf
+    }
+
+    let get = |path: &str| {
+        slow_request(
+            port,
+            &format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"),
+        )
+    };
+    let post_json = |path: &str, body: &str| {
+        slow_request(
+            port,
+            &format!(
+                "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            ),
+        )
+    };
+
+    // 只读、游客可调用：必须 200 且能拿到上游 JSON（不是本地兜底错误）
+    // 上游偶发 502（冷连接/限流），失败项重试一次再判定，避免把网络抖动当成协议错误。
+    let call = |path: &str, body: Option<&str>| -> String {
+        match body {
+            Some(b) => post_json(path, b),
+            None => get(path),
+        }
+    };
+    for (name, path, body) in [
+        ("/ai/free/config", "/ai/free/config", None),
+        ("/ai/free/scene", "/ai/free/scene", None),
+        ("/ai/free/copywriting", "/ai/free/copywriting", None),
+        ("/discovery/card/lab", "/discovery/card/lab", None),
+        ("/effects/car/brand", "/effects/car/brand", None),
+        ("/longaudio/search", "/longaudio/search?keywords=%E4%B8%89%E5%9B%BD&userid=0", None),
+        ("/ai/free/recommend", "/ai/free/recommend", Some("{}")),
+        ("/discovery/card/tag", "/discovery/card/tag", Some("{}")),
+        ("/newsong/recommend", "/newsong/recommend", Some("")),
+    ] {
+        let mut resp = call(path, body);
+        if !resp.starts_with("HTTP/1.1 200") {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            resp = call(path, body);
+        }
+        println!("---- {name}\n{}", &resp.chars().take(400).collect::<String>());
+        assert!(
+            resp.starts_with("HTTP/1.1 200"),
+            "{name} 未返回 200（签名/身份常量可能写错）：\n{}",
+            resp
+        );
+    }
+
+    // /get/mode/info 需要真实 model_id：先取一条社区音效，再按 id 查详情。
+    // （model_id=0 上游本身回 `{"errcode":2,"error":"参数不合法"}`，不能作为回归判据）
+    let list = get("/get/model?pagesize=1");
+    let model_id = list
+        .split("\"id\":")
+        .nth(1)
+        .map(|s| s.chars().take_while(|c| c.is_ascii_digit()).collect::<String>())
+        .filter(|s| !s.is_empty());
+    match model_id {
+        Some(id) => {
+            let resp = get(&format!("/get/mode/info?model_id={id}"));
+            println!("---- /get/mode/info?model_id={id}\n{}", &resp.chars().take(300).collect::<String>());
+            assert!(
+                resp.starts_with("HTTP/1.1 200"),
+                "/get/mode/info 未返回 200：\n{}",
+                resp
+            );
+        }
+        None => println!("!! /get/model 未取到 model_id，跳过 /get/mode/info 实网校验\n{}", &list.chars().take(300).collect::<String>()),
+    }
+
+    // 缺登录态必须本地快速失败（502 + 中文提示），不允许把空 userid 打给上游
+    for path in ["/youth/listen/rank", "/youth/playhistory/get"] {
+        let resp = get(path);
+        println!("---- {path}\n{}", &resp.chars().take(300).collect::<String>());
+        assert!(
+            resp.starts_with("HTTP/1.1 502"),
+            "{path} 缺登录态时应本地失败：\n{}",
+            resp
+        );
+    }
+
+    kugou_server::server::stop();
+}

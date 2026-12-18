@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:md3music/data/models/song.dart';
+import 'package:md3music/data/repositories/settings_repository.dart';
 import 'package:md3music/providers/listen_stats_provider.dart';
 import 'package:md3music/services/kugou_api/kugou_api_client.dart';
 import 'package:md3music/services/kugou_api/kugou_models.dart';
@@ -22,7 +23,9 @@ void main() {
   late _ListenApiAdapter adapter;
 
   setUp(() async {
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({
+      'settings_play_history_read_source': 'standard',
+    });
     installFakeSecureStorage();
     client = KugouApiClient();
     adapter = _ListenApiAdapter();
@@ -241,6 +244,55 @@ void main() {
         },
       );
       expect(snapshot.entries, isEmpty);
+      expect(snapshot.hasMore, isTrue);
+    });
+
+    test('has_more=0 时即使带 bp 也不再翻页', () {
+      final snapshot = KugouHistorySnapshot.fromJson(
+        const {
+          'status': 1,
+          'data': {
+            'songs': [],
+            'bp': 'cursor-end',
+            'has_more': 0,
+          },
+        },
+      );
+      expect(snapshot.nextBp, isNull);
+      expect(snapshot.hasMore, isFalse);
+    });
+
+    test('概念版响应：data.songs + info + has_more=1 正常解析', () {
+      final snapshot = KugouHistorySnapshot.fromJson(
+        const {
+          'status': 1,
+          'error_code': 0,
+          'data': {
+            'bp': '1800000000:1800000000:123',
+            'has_more': 1,
+            'songs': [
+              {
+                'mxid': 123,
+                'ot': 1800000000,
+                'pc': 3,
+                'op': 1,
+                'info': {
+                  'name': '概念歌',
+                  'singername': '歌手C',
+                  'hash': 'ch1',
+                  'timelen': 200000,
+                },
+              },
+            ],
+          },
+        },
+      );
+      expect(snapshot.ok, isTrue);
+      expect(snapshot.entries, hasLength(1));
+      expect(snapshot.entries.first.song.id, 'ch1');
+      expect(snapshot.entries.first.timestampSec, 1800000000);
+      expect(snapshot.entries.first.playCount, 3);
+      expect(snapshot.nextBp, '1800000000:1800000000:123');
       expect(snapshot.hasMore, isTrue);
     });
   });
@@ -536,6 +588,116 @@ void main() {
       provider.syncLoginState(loggedIn: true, userid: '10086');
       expect(provider.historyLoaded, isFalse);
     });
+
+    test('默认读取源：走概念版 /youth/playhistory/get，带 bp 翻页', () async {
+      SharedPreferences.setMockInitialValues({});
+      final provider = ListenStatsProvider();
+      addTearDown(provider.dispose);
+
+      adapter.youthHistoryResponses = [
+        {
+          'status': 1,
+          'data': {
+            'songs': [
+              historyItem('c1', name: '概念歌', artist: 'A', pc: 2, ot: 1800000000),
+            ],
+            'bp': 'bp-c1',
+            'has_more': 1,
+          },
+        },
+        {
+          'status': 1,
+          'data': {
+            'songs': [
+              historyItem('c2', name: '概念歌2', artist: 'B', pc: 1, ot: 1800000100),
+            ],
+            'bp': 'bp-c2',
+            'has_more': 0,
+          },
+        },
+      ];
+
+      await provider.loadHistory();
+
+      expect(adapter.historyQueries, isEmpty, reason: '不应命中旧接口');
+      expect(adapter.youthHistoryQueries, hasLength(1));
+      expect(adapter.youthHistoryQueries.first.containsKey('bp'), isFalse);
+      expect(provider.historyEntries.map((e) => e.song.id), ['c1']);
+      expect(provider.historyHasMore, isTrue);
+      expect(provider.historyReadSourceIsConcept, isTrue);
+
+      await provider.loadMoreHistory();
+
+      expect(adapter.youthHistoryQueries, hasLength(2));
+      expect(adapter.youthHistoryQueries.last['bp'], 'bp-c1');
+      expect(provider.historyEntries.map((e) => e.song.id), ['c2', 'c1']);
+      expect(provider.historyHasMore, isFalse, reason: 'has_more=0 停止翻页');
+    });
+
+    test('上传通道设置不影响读取源', () async {
+      SharedPreferences.setMockInitialValues({
+        'settings_play_history_upload_edition': 'standard',
+      });
+      final provider = ListenStatsProvider();
+      addTearDown(provider.dispose);
+
+      adapter.youthHistoryResponses = [
+        {
+          'status': 1,
+          'data': {'songs': [], 'has_more': 0},
+        },
+      ];
+      await provider.loadHistory();
+
+      expect(adapter.youthHistoryQueries, hasLength(1));
+      expect(adapter.historyQueries, isEmpty);
+    });
+
+    test('switchHistorySource：切换后清空缓存并改走旧接口', () async {
+      SharedPreferences.setMockInitialValues({});
+      final provider = ListenStatsProvider();
+      addTearDown(provider.dispose);
+
+      adapter.youthHistoryResponses = [
+        {
+          'status': 1,
+          'data': {
+            'songs': [
+              historyItem('c1', name: '概念歌', artist: 'A', ot: 1800000000),
+            ],
+            'has_more': 0,
+          },
+        },
+      ];
+      await provider.loadHistory();
+      expect(provider.historyEntries, hasLength(1));
+
+      final nowStandard = await provider.switchHistorySource();
+      expect(nowStandard, 'standard');
+      expect(
+        await SettingsRepository().getPlayHistoryReadSource(),
+        'standard',
+      );
+      expect(provider.historyReadSourceIsConcept, isFalse);
+      expect(provider.historyEntries, isEmpty);
+      expect(provider.historyLoaded, isFalse);
+
+      adapter.historyResponses = [
+        {
+          'status': 1,
+          'data': {
+            'songs': [
+              historyItem('s1', name: '旧歌', artist: 'B', ot: 1800000200),
+            ],
+          },
+        },
+      ];
+      await provider.loadHistory(force: true);
+
+      expect(adapter.youthHistoryQueries, hasLength(1), reason: '仅首次概念版请求');
+      expect(adapter.historyQueries, hasLength(1));
+      expect(provider.historyEntries.map((e) => e.song.id), ['s1']);
+    });
   });
 
   // ==================== 统计聚合纯函数 ====================
@@ -684,8 +846,12 @@ class _ListenApiAdapter implements HttpClientAdapter {
   /// /user/history 按调用次序弹出的响应队列
   List<Map<String, dynamic>> historyResponses = [];
 
+  /// /youth/playhistory/get 按调用次序弹出的响应队列
+  List<Map<String, dynamic>> youthHistoryResponses = [];
+
   final List<Map<String, String>> listenQueries = [];
   final List<Map<String, String>> historyQueries = [];
+  final List<Map<String, String>> youthHistoryQueries = [];
 
   @override
   Future<ResponseBody> fetch(
@@ -706,6 +872,16 @@ class _ListenApiAdapter implements HttpClientAdapter {
       return _json(const {
         'status': 1,
         'data': {'list': []},
+      });
+    }
+    if (path == '/youth/playhistory/get') {
+      youthHistoryQueries.add(options.uri.queryParameters);
+      if (youthHistoryResponses.isNotEmpty) {
+        return _json(youthHistoryResponses.removeAt(0));
+      }
+      return _json(const {
+        'status': 1,
+        'data': {'songs': [], 'has_more': 0},
       });
     }
     // 其余路径（refreshUserInfo 的用户信息等）统一空对象

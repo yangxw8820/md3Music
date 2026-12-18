@@ -23,6 +23,9 @@ class Md3PullToRefresh extends StatelessWidget {
   /// 触发刷新的回调。
   final Future<void> Function() onRefresh;
 
+  /// 是否允许下拉刷新（发现页编辑态为 false：普通下拉仍是滚动，不触发刷新）。
+  final bool enabled;
+
   /// 可滚动的内容（[ListView]、[GridView]、[CustomScrollView] 等）。
   final Widget child;
 
@@ -45,12 +48,14 @@ class Md3PullToRefresh extends StatelessWidget {
     super.key,
     required this.onRefresh,
     required this.child,
+    this.enabled = true,
     this.springMotion = M3EMotion.expressiveEffectsDefault,
     this.minDisplay = const Duration(milliseconds: 500),
   });
 
   @override
   Widget build(BuildContext context) {
+    if (!enabled) return child;
     return M3EPullToRefreshIndicator(
       onRefresh: () async {
         // eagerError: onRefresh 抛错时立即向上传播（不额外等待 minDisplay），

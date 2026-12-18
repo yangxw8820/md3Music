@@ -102,16 +102,6 @@ class SettingsRepository {
   static const String _keyQualityWifi = 'settings_default_quality_wifi';
   static const String _keyQualityMobile = 'settings_default_quality_mobile';
   static const String _keyCacheSize = 'settings_cache_size';
-  // 缓存上限（MB）：图片与歌曲各自独立配额，超限按最近使用时间淘汰。
-  // 旧的 _keyCacheSize 是历史预留键（默认 500，从未被读取过），不复用，
-  // 避免老版本「清除缓存」写入的 0 变成「上限 0」。
-  static const String _keyImageCacheCapMb = 'settings_image_cache_cap_mb';
-  static const String _keySongCacheCapMb = 'settings_song_cache_cap_mb';
-  static const int defaultImageCacheCapMb = 300;
-  static const int defaultSongCacheCapMb = 1024;
-  /// 最小档位为 0：表示**不使用该类缓存**（关闭后不再写入，已有缓存立即清空）。
-  static const int minCacheCapMb = 0;
-  static const int maxCacheCapMb = 8192;
   // 「启动时自动播放」三件套：总开关 / 播放内容 / 是否连带推起播放页。
   // 默认总开关关（不改启动行为）、播放内容为「继续上次播放」、推页开
   // （一旦用户主动开了总开关，意图就是「进 App 就在听」，直接落在播放页
@@ -167,6 +157,19 @@ class SettingsRepository {
   /// 播放上报与听歌等级累计（三个服务各自直读 prefs，兜底值需与此保持一致）。
   static const String _keyUploadListeningDuration =
       'settings_upload_listening_duration';
+  /// 「播放历史上传通道」：选酷狗音乐还是酷狗概念版的云端播放历史上传。
+  /// 取值 [playHistoryUploadEditionConcept] / [playHistoryUploadEditionStandard]，
+  /// 缺省或非法值回落到概念版。只影响 PlayHistorySyncService。
+  static const String _keyPlayHistoryUploadEdition =
+      'settings_play_history_upload_edition';
+  static const String playHistoryUploadEditionConcept = 'concept';
+  static const String playHistoryUploadEditionStandard = 'standard';
+  /// 「播放历史读取数据源」（独立于上传通道）：读取走酷狗音乐还是酷狗概念版。
+  /// 取值概念同上传通道，缺省或非法值回落概念版；由播放历史页右上角按钮切换。
+  static const String _keyPlayHistoryReadSource =
+      'settings_play_history_read_source';
+  static const String playHistoryReadSourceConcept = 'concept';
+  static const String playHistoryReadSourceStandard = 'standard';
   // 逐字歌词时间偏移（ms，默认 0；仅在线音乐生效，正值 = 歌词延后显示）
   static const String _keyLyricTimeOffset = 'lyric_time_offset_ms';
   // 伴唱功能开关（默认关闭；关闭时播放页不显示任何伴唱入口）
@@ -640,36 +643,6 @@ class SettingsRepository {
     await prefs.setInt(_keyCacheSize, sizeMb);
   }
 
-  /// 图片缓存上限（MB）。未设置时用 [defaultImageCacheCapMb]；0 = 不使用图片缓存。
-  Future<int> getImageCacheCapMb() async {
-    final prefs = await SharedPreferences.getInstance();
-    return (prefs.getInt(_keyImageCacheCapMb) ?? defaultImageCacheCapMb)
-        .clamp(minCacheCapMb, maxCacheCapMb);
-  }
-
-  Future<void> setImageCacheCapMb(int sizeMb) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setInt(
-      _keyImageCacheCapMb,
-      sizeMb.clamp(minCacheCapMb, maxCacheCapMb),
-    );
-  }
-
-  /// 在线歌曲「边听边存」上限（MB）。未设置时用 [defaultSongCacheCapMb]；0 = 不使用歌曲缓存。
-  Future<int> getSongCacheCapMb() async {
-    final prefs = await SharedPreferences.getInstance();
-    return (prefs.getInt(_keySongCacheCapMb) ?? defaultSongCacheCapMb)
-        .clamp(minCacheCapMb, maxCacheCapMb);
-  }
-
-  Future<void> setSongCacheCapMb(int sizeMb) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setInt(
-      _keySongCacheCapMb,
-      sizeMb.clamp(minCacheCapMb, maxCacheCapMb),
-    );
-  }
-
   Future<bool> getAutoPlay() async {
     final prefs = await SharedPreferences.getInstance();
     return prefs.getBool(_keyAutoPlay) ?? true;
@@ -975,7 +948,8 @@ class SettingsRepository {
   /// 「听歌数据云同步」总开关，默认开启。
   ///
   /// 语义（2026-10 由「上传听歌时长」扩展）：同时总控
-  /// 1. 云端播放历史上传（PlayHistorySyncService → /playhistory/upload）
+  /// 1. 云端播放历史上传（PlayHistorySyncService → `/playhistory/upload`
+  ///    或概念版 `/youth/playhistory/upload`，由「播放历史上传通道」二选一）
   /// 2. CSCC 真实播放事件上报（ListenReportService → /user/listen/report）
   /// 3. 听歌等级/时长差量上报（ListeningGradeService → /user/grade/info）
   /// 键名沿用旧键不改：显式关闭过的用户升级后保持关闭，未写过的默认开启。
@@ -987,6 +961,44 @@ class SettingsRepository {
   Future<void> setUploadListeningDuration(bool value) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_keyUploadListeningDuration, value);
+  }
+
+  /// 播放历史上传通道：默认概念版；只认已知两值，其余一律回落概念版。
+  Future<String> getPlayHistoryUploadEdition() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_keyPlayHistoryUploadEdition);
+    return raw == playHistoryUploadEditionStandard
+        ? playHistoryUploadEditionStandard
+        : playHistoryUploadEditionConcept;
+  }
+
+  Future<void> setPlayHistoryUploadEdition(String value) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      _keyPlayHistoryUploadEdition,
+      value == playHistoryUploadEditionStandard
+          ? playHistoryUploadEditionStandard
+          : playHistoryUploadEditionConcept,
+    );
+  }
+
+  /// 播放历史读取数据源：默认概念版；只认已知两值，其余一律回落概念版。
+  Future<String> getPlayHistoryReadSource() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_keyPlayHistoryReadSource);
+    return raw == playHistoryReadSourceStandard
+        ? playHistoryReadSourceStandard
+        : playHistoryReadSourceConcept;
+  }
+
+  Future<void> setPlayHistoryReadSource(String value) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      _keyPlayHistoryReadSource,
+      value == playHistoryReadSourceStandard
+          ? playHistoryReadSourceStandard
+          : playHistoryReadSourceConcept,
+    );
   }
 
   /// 「听歌统计记录」开关（本地听歌统计入库，默认开启）。

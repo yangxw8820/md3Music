@@ -117,6 +117,7 @@ import 'modules/launchpad/launchpad_page.dart';
 import 'modules/login/login_page.dart';
 import 'widgets/app_animation.dart';
 import 'modules/onboarding/onboarding_page.dart';
+import 'modules/onboarding/security_notice_page.dart';
 import 'modules/onboarding/user_agreement_page.dart';
 import 'modules/personal_fm/personal_fm_page.dart';
 import 'modules/audiobook/audiobook_page.dart';
@@ -168,6 +169,10 @@ const MethodChannel _taskChannel = MethodChannel('com.md3music.md3music/task');
 
 class MyApp extends StatelessWidget {
   final bool showOnboarding;
+
+  /// 首启第一屏：安全提示（账号登录加密说明 + 下载渠道警示）。
+  /// 排在 [showUserAgreement] 之前，两者各有独立的已读标记。
+  final bool showSecurityNotice;
   final bool showUserAgreement;
   final bool initialUseBackgroundImage;
   /// 主题模式的启动播种值：null = 从未持久化，保持 ThemeProvider 初值 ThemeMode.system。
@@ -180,6 +185,7 @@ class MyApp extends StatelessWidget {
   const MyApp({
     super.key,
     this.showOnboarding = false,
+    this.showSecurityNotice = false,
     this.showUserAgreement = false,
     this.initialUseBackgroundImage = false,
     this.initialThemeMode,
@@ -319,6 +325,7 @@ class MyApp extends StatelessWidget {
       child: DesktopInputLayer(
         child: _AppView(
           showOnboarding: showOnboarding,
+          showSecurityNotice: showSecurityNotice,
           showUserAgreement: showUserAgreement,
         ),
       ),
@@ -328,9 +335,14 @@ class MyApp extends StatelessWidget {
 
 class _AppView extends StatefulWidget {
   final bool showOnboarding;
+  final bool showSecurityNotice;
   final bool showUserAgreement;
 
-  const _AppView({this.showOnboarding = false, this.showUserAgreement = false});
+  const _AppView({
+    this.showOnboarding = false,
+    this.showSecurityNotice = false,
+    this.showUserAgreement = false,
+  });
 
   @override
   State<_AppView> createState() => _AppViewState();
@@ -425,6 +437,7 @@ class _AppViewState extends State<_AppView> {
     }
     if (Platform.isWindows &&
         !widget.showOnboarding &&
+        !widget.showSecurityNotice &&
         !widget.showUserAgreement) {
       _windowsUpdateStartupTimer = Timer(
         const Duration(seconds: 1),
@@ -1050,10 +1063,13 @@ class _AppViewState extends State<_AppView> {
         );
       },
       navigatorKey: appNavigatorKey,
-      // 优先级：未同意协议 → 协议页；否则未完成新手引导 → 引导页；否则主页
-      initialRoute: widget.showUserAgreement
-          ? '/user_agreement'
-          : (widget.showOnboarding ? '/onboarding' : '/'),
+      // 优先级：未看安全提示 → 安全提示页；未同意协议 → 协议页；
+      // 否则未完成新手引导 → 引导页；否则主页。
+      initialRoute: widget.showSecurityNotice
+          ? '/security_notice'
+          : (widget.showUserAgreement
+                ? '/user_agreement'
+                : (widget.showOnboarding ? '/onboarding' : '/')),
       routes: {
         // '/' 不在 routes 注册，改在 onGenerateRoute 创建（默认转场）。
         // launcher 式背景缩放由 _MainLayout 内部的内容区包装承担（见 _buildBody）。
@@ -1069,6 +1085,26 @@ class _AppViewState extends State<_AppView> {
         if (settings.name == '/onboarding') {
           return PageRouteBuilder(
             pageBuilder: (_, _, _) => const OnboardingPage(),
+            transitionsBuilder: (_, animation, _, child) {
+              return FadeTransition(opacity: animation, child: child);
+            },
+            transitionDuration: M3ExpressiveMotion.emphasisDuration,
+          );
+        }
+        if (settings.name == '/security_notice') {
+          // 首启第一屏：安全提示。点「下一步」→ 用户协议（未同意过）或直接进
+          // 引导/主页；pushReplacement 保证返回键不会退回本页。
+          return PageRouteBuilder(
+            pageBuilder: (_, _, _) => SecurityNoticePage(
+              isFirstLaunch: true,
+              onAgreed: () {
+                appNavigatorKey.currentState?.pushReplacementNamed(
+                  widget.showUserAgreement
+                      ? '/user_agreement'
+                      : (widget.showOnboarding ? '/onboarding' : '/'),
+                );
+              },
+            ),
             transitionsBuilder: (_, animation, _, child) {
               return FadeTransition(opacity: animation, child: child);
             },
@@ -3950,7 +3986,6 @@ class _MainLayoutState extends State<_MainLayout>
         DiagnosticLogger.instance.e('退出 App：结束任务失败，回退桌面 $error\n$stack');
         await SystemNavigator.pop();
       }
-      exit(0);
     }
     _isExiting = false;
   }

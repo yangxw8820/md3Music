@@ -25,11 +25,13 @@ import '../../widgets/m3e_container_transform.dart';
 import '../../providers/kugou_provider.dart';
 import '../../providers/favorites_provider.dart';
 import '../../data/models/album.dart';
+import '../../data/models/discover_concept.dart';
 import '../../data/models/song.dart';
 import '../../services/kugou_api/kugou_api_client.dart';
 import '../../providers/player_provider.dart';
 import '../../services/kugou_api/kugou_models.dart';
 import '../../widgets/scroll_aware_app_bar.dart';
+import '../../widgets/glass/glass_top_mask.dart' show kGlassTopOverhang;
 import '../../widgets/song_list_item.dart';
 import 'home_discover_refill.dart';
 import 'discover_skeleton.dart';
@@ -43,10 +45,13 @@ import '../album/new_album_browse_page.dart';
 import '../../widgets/album_favorite_button.dart';
 import '../../widgets/compact_album_grid.dart';
 import '../../widgets/discover_song_card.dart';
+import '../../widgets/discover_carousel_autoplay.dart';
 import '../../widgets/section_split_entry.dart';
 import '../../widgets/playlist_cover_hero.dart';
 import '../../core/utils/app_toast.dart';
 import 'discover_sections.dart';
+import 'discover_tile.dart';
+import '../../widgets/m3e_undo_pill_host.dart';
 
 /// 顶栏图标按钮（搜索 / 识曲）的尺寸：36 而不是 MD3 默认的 48，让两个图标之间
 /// 由 24dp 收到 12dp；纵向仍保留 40dp 触达高度。
@@ -87,6 +92,9 @@ class _DiscoverPageState extends State<DiscoverPage>
     DiscoverSection.newSongs,
     DiscoverSection.newAlbums,
     DiscoverSection.homeDiscover,
+    // 概念卡片组默认开启，冷启动首帧就处于待加载态，才能渲染骨架占位；
+    // 卡片组关闭时 visible 会过滤掉全部槽位，不会误显示骨架。
+    DiscoverSection.discoveryCards,
   };
   String? _error;
 
@@ -100,6 +108,12 @@ class _DiscoverPageState extends State<DiscoverPage>
   final GlobalKey _homeDiscoverMoreKey = GlobalKey();
   final GlobalKey _newSongMoreKey = GlobalKey();
   final GlobalKey _newAlbumMoreKey = GlobalKey();
+  final GlobalKey _conceptNewSongMoreKey = GlobalKey();
+
+  /// 每张概念卡片槽位的「查看全部」M3E 转场源（State 持 key，跨重建稳定）。
+  final Map<DiscoverSection, GlobalKey> _conceptCardMoreKeys = {
+    for (final s in kConceptCardSections) s: GlobalKey(),
+  };
 
   /// appbar「听歌识曲」入口的 M3E 容器变换转场源（同上，State 持 key）。
   /// 搜索入口不接 morph（见 [_openSearch] 注释：会破坏 PlaylistCoverHero
@@ -128,23 +142,29 @@ class _DiscoverPageState extends State<DiscoverPage>
   /// N = 轮播展示数（10）：滚动揭示的每张卡都命中缓存，主线程零现场解码。
   static const int _kPrefetchPerSection = 10;
 
+  /// 已预热过的封面（`url@targetWidth`），避免区块重建时重复调用
+  /// `precacheImage`。
+  final Set<String> _prefetchedArtworkKeys = <String>{};
+
   void _prefetchSectionArtwork(Iterable<String?> urls) {
     if (!mounted) return;
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final targetWidth =
+        (MediaQuery.sizeOf(context).shortestSide * dpr).round().clamp(64, 400);
     var count = 0;
     for (final url in urls) {
       if (count >= _kPrefetchPerSection) break;
       if (url == null || url.isEmpty) continue;
       if (!url.startsWith('http://') && !url.startsWith('https://')) continue;
       count++;
+      final key = '$url@$targetWidth';
+      if (!_prefetchedArtworkKeys.add(key)) continue;
       // 解码宽度与 SmartArtworkImage 填充模式一致（clamp 上界 400 同口径），
       // 保证命中同一个 ImageCache key（尺寸参与 key，不一致就白预热）。
       // **allowUpscaling 必须与 Image.network 内部一致（默认 true）**：
       // ResizeImageKey 相等性含 allowUpscaling，传 false 会让预取 key 恒与
       // 渲染 key 不同 —— 预取从来没命中过，揭示新卡全在主线程现场解码
       //（「发现页上下滑动卡」的真凶，左右滑不揭示新图故不卡）。
-      final dpr = MediaQuery.devicePixelRatioOf(context);
-      final targetWidth =
-          (MediaQuery.sizeOf(context).shortestSide * dpr).round().clamp(64, 400);
       unawaited(
         precacheImage(
           ResizeImage(
@@ -154,6 +174,7 @@ class _DiscoverPageState extends State<DiscoverPage>
           context,
         ).catchError((_) {
           // 预热失败不影响页面：真正显示时会再走一次正常加载/兜底
+          _prefetchedArtworkKeys.remove(key);
         }),
       );
     }
@@ -251,6 +272,30 @@ class _DiscoverPageState extends State<DiscoverPage>
   /// 顶栏渐变 ScrollController：与 ScrollAwareAppBar 共享，监听滚动 offset
   final ScrollController _scrollController = ScrollController();
 
+  /// Launcher 编辑态（长按模块或点页尾「编辑」进入）。
+  bool _editing = false;
+
+  /// 隐藏模块的撤销条。
+  final ValueNotifier<M3EUndoRequest?> _undoRequest = ValueNotifier(null);
+
+  /// Launcher 网格状态（拖拽会话），页面用 `Listener` 转发原始指针事件。
+  final GlobalKey<DiscoverSectionsSliverState> _gridKey =
+      GlobalKey<DiscoverSectionsSliverState>();
+
+  /// 拖动/切形会话中锁住页面滚动：避免拖模块时页面跟着滚、目标槽位闪跳。
+  ///
+  /// 只靠 [NotificationListener] 拦截是没用的：滚动已经在指针移动时发生了，
+  /// 通知只能阻止冒泡。这里把 true/false 交给 CustomScrollView 的 physics
+  /// （[NeverScrollableScrollPhysics] ↔ null）：`Scrollable` 在布局阶段据此
+  /// `setCanDrag(false)`，收起自己的拖拽识别器并取消进行中的 hold/drag
+  /// （直接调 `setCanDrag` 会被框架断言拦下：只允许布局阶段）。
+  /// 网格自己的边缘自动滚动走 `jumpTo`，不依赖用户拖拽，照常工作。
+  final ValueNotifier<bool> _dragging = ValueNotifier(false);
+
+  /// 轮播自动切换协调器：同一时刻只有当前视口内第一个可见轮播自动切卡。
+  final DiscoverCarouselAutoPlayCoordinator _carouselAutoPlay =
+      DiscoverCarouselAutoPlayCoordinator();
+
   /// 区块构建器提成稳定引用。
   ///
   /// 原先在 build 里写内联闭包 `sectionBuilder: (section) => switch ...`，
@@ -258,14 +303,34 @@ class _DiscoverPageState extends State<DiscoverPage>
   /// 的 `sectionBuilder` 参数每次都变。虽然子项有 KeyedSubtree key 能复用
   /// Element，但闭包本身的变化会让 SliverLayoutBuilder 的重建无法被
   /// 短路。提成字段后闭包只创建一次，减少滚动期间的无效重建。
-  Widget _buildSection(DiscoverSection section) => switch (section) {
+  ///
+  /// Launcher 化后网格仍按档位调用这个稳定闭包：整行档走完整内容，紧凑档
+  /// （1×1 / 2×1 / 2×2）走轻量呈现，数据源相同、不新增请求。
+  Widget _buildSection(DiscoverSection section) {
+    // 概念卡片槽位：每张卡是一个独立可自定义的条目，按档位走整行/紧凑呈现。
+    if (isConceptCardSection(section)) {
+      final size = _sectionConfig.sizeOf(section);
+      return _buildConceptCardSlot(section, size);
+    }
+    if (kTvBuild) return _buildSectionFull(section);
+    final size = _sectionConfig.sizeOf(section);
+    if (size == DiscoverSectionSize.full) return _buildSectionFull(section);
+    return _buildSectionMini(section, size);
+  }
+
+  Widget _buildSectionFull(DiscoverSection section) => switch (section) {
         DiscoverSection.personalFm => _buildPersonalFmSection(),
-        DiscoverSection.daily => _buildDailySection(Theme.of(context).colorScheme),
+        DiscoverSection.daily => _buildDailySectionWidget(Theme.of(context).colorScheme),
         DiscoverSection.homeDiscover =>
-          _buildHomeDiscoverSection(Theme.of(context).colorScheme),
+          _buildHomeDiscoverSectionWidget(Theme.of(context).colorScheme),
         DiscoverSection.newSongs =>
-          _buildNewSongSection(Theme.of(context).colorScheme),
-        DiscoverSection.newAlbums => _buildNewAlbumSection(),
+          _buildNewSongSectionWidget(Theme.of(context).colorScheme),
+        DiscoverSection.newAlbums => _buildNewAlbumSectionWidget(),
+        DiscoverSection.conceptNewSong =>
+          _buildConceptNewSongSectionWidget(Theme.of(context).colorScheme),
+        // 组本身不再渲染内容；每张卡是独立槽位，见 _buildConceptCardSlot。
+        DiscoverSection.discoveryCards => const SizedBox.shrink(),
+        _ => const SizedBox.shrink(),
       };
 
   @override
@@ -276,15 +341,22 @@ class _DiscoverPageState extends State<DiscoverPage>
     _greetingTextReveal.dispose();
     _greetingController.dispose();
     _scrollController.dispose();
+    _carouselAutoPlay.dispose();
+    _undoRequest.dispose();
+    _dragging.dispose();
     super.dispose();
   }
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      // 配置必须先于数据加载完成：_loadAllData 依据 conceptCardsGroupVisible
+      // 决定是否请求概念卡片，并发执行时配置还没读回（默认组隐藏），
+      // 冷启动会静默漏掉概念卡片的请求，必须点一次编辑退出才补上。
+      await _loadSectionConfig();
+      if (!mounted) return;
       _initIfNeeded();
-      _loadSectionConfig();
       _watchGreetingNickname();
     });
   }
@@ -434,12 +506,19 @@ class _DiscoverPageState extends State<DiscoverPage>
       final savedFmStation = needsPersonalFm
           ? await PersonalFmWidgetActions.restoreStationIndex()
           : 0;
+      // 概念版两个可选区块只有在被用户打开时才发请求：默认隐藏的情况下不产生
+      // 任何额外网络请求（与「可选」语义一致）。
+      final visibleSections = _sectionConfig.visible;
       final loading = <DiscoverSection>{
         DiscoverSection.daily,
         DiscoverSection.homeDiscover,
         DiscoverSection.newSongs,
         DiscoverSection.newAlbums,
         if (needsPersonalFm) DiscoverSection.personalFm,
+        if (visibleSections.contains(DiscoverSection.conceptNewSong))
+          DiscoverSection.conceptNewSong,
+        if (_sectionConfig.conceptCardsGroupVisible)
+          DiscoverSection.discoveryCards,
       };
       if (mounted) {
         setState(() {
@@ -486,6 +565,18 @@ class _DiscoverPageState extends State<DiscoverPage>
           DiscoverSection.newAlbums,
           kugou.getTopAlbum(forceRefresh: hasExistingData),
         ),
+        // 概念新歌速递：批次流，续拉在详情页触底完成。
+        if (visibleSections.contains(DiscoverSection.conceptNewSong))
+          _trackSectionLoad(
+            DiscoverSection.conceptNewSong,
+            kugou.getConceptNewSongs(forceRefresh: hasExistingData),
+          ),
+        // 概念发现卡片：歌曲类卡片聚合，下拉刷新整页触发重新请求。
+        if (_sectionConfig.conceptCardsGroupVisible)
+          _trackSectionLoad(
+            DiscoverSection.discoveryCards,
+            kugou.getDiscoverCards(forceRefresh: hasExistingData),
+          ),
       ];
       await Future.wait(reqs);
 
@@ -517,8 +608,24 @@ class _DiscoverPageState extends State<DiscoverPage>
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
+    // 卡片槽位数量跟随上游数据：没有对应卡片的槽位不进入网格，避免渲染空白整行
+    // （测试里的 FakeKugou 无卡片数据，网格高度因此与改造前一致）。
+    final cardCount = context.select<KugouProvider, int>((k) => k.discoverCards.length);
+    // 加载中保留全部槽位（-1=不裁剪），让首帧能渲染骨架占位；数据到达后
+    // loading 收起，再按实际卡片数裁剪掉没有数据的槽位。
+    final cardsLoading =
+        _loadingSections.contains(DiscoverSection.discoveryCards) && cardCount == 0;
+    final sectionConfig = _sectionConfig.withAvailableCardCount(
+      cardsLoading ? -1 : cardCount,
+    );
 
-    return Scaffold(
+    return PopScope(
+      // Launcher 编辑态：返回键先退出编辑态，不离开页面。
+      canPop: !_editing,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _editing) _exitEditing();
+      },
+      child: Scaffold(
       // 液态玻璃：内容滚到顶栏下，顶栏渐变遮罩才有内容可透出。
       extendBodyBehindAppBar: glassAppBarFloats(),
       appBar: ScrollAwareAppBar(
@@ -553,24 +660,65 @@ class _DiscoverPageState extends State<DiscoverPage>
             ),
         ],
       ),
-      body: ContentWidth(
+      body: Stack(
+        children: [
+          ContentWidth(
         child: Md3PullToRefresh(
+        // 编辑态禁用下拉刷新：普通下拉仍是滚动，不触发整页刷新。
+        enabled: !_editing,
         onRefresh: _loadAllData,
         // 冷启动骨架：加载期不再用整页转圈顶替区块，而是每个区块各自渲染
         // 同构骨架（带倾斜扫光）；请求完成时各自收起骨架，数据到达后淡入替换。
         // Future.wait 仍用于整页加载标记，但不再让慢区块拖住已完成区块的骨架。
-        child: CustomScrollView(
-          controller: _scrollController,
+        child: NotificationListener<ScrollNotification>(
+          onNotification: (notification) {
+            _carouselAutoPlay.handleScroll(notification);
+            return false;
+          },
+          child: Listener(
+            // 拖动是原始指针会话：模块换位/占位替换时手势不中断。
+            behavior: HitTestBehavior.translucent,
+            onPointerDown: _editing
+                ? (e) => _gridKey.currentState?.handlePointerDown(e)
+                : null,
+            onPointerMove: _editing
+                ? (e) => _gridKey.currentState?.handlePointerMove(e)
+                : null,
+            onPointerUp: _editing
+                ? (e) => _gridKey.currentState?.handlePointerUp(e)
+                : null,
+            onPointerCancel: _editing
+                ? (e) => _gridKey.currentState?.handlePointerCancel(e)
+                : null,
+            child: ValueListenableBuilder<bool>(
+              valueListenable: _dragging,
+              builder: (context, dragging, _) => CustomScrollView(
+              key: _carouselAutoPlay.viewportKey,
+              controller: _scrollController,
+              // 排序拖动/外形把手会话中禁掉用户拖拽滚动：避免拖模块带滚页面。
+              // Scrollable 在布局阶段据此收起拖拽识别器并取消进行中的 hold/drag；
+              // 网格自己的边缘自动滚动走 jumpTo，不依赖用户拖拽，照常工作。
+              physics: dragging ? const NeverScrollableScrollPhysics() : null,
           slivers: [
             // 液态玻璃：顶栏浮在内容上（extendBodyBehindAppBar），
             // CustomScrollView 不会自动消费 padding，这里显式补顶栏高度，
-            // 首屏内容才不会钻到状态栏 / 标题下面。
+            // 首屏内容才不会钻到状态栏 / 标题下面。内衬在 State 级取
+            // （页面 context，Scaffold 之上），与 charts 页同口径含 2×遮罩
+            // overhang：首屏从遮罩完全透明处开始，不被栏底渐隐区压暗。
             SliverToBoxAdapter(
-              child: SizedBox(height: glassTopContentInset(context)),
+              child: SizedBox(height: _glassTopInset),
             ),
             DiscoverSectionsSliver(
-              config: _sectionConfig,
-              onEdit: _showSectionEditor,
+              key: _gridKey,
+              config: sectionConfig,
+              onEdit: _enterEditing,
+              editing: _editing,
+              onEditingDone: _exitEditing,
+              onManage: _showSectionEditor,
+              onConfigChanged: _updateSectionConfig,
+              onHide: _hideSectionWithUndo,
+              onDragActiveChanged: (active) => _dragging.value = active,
+              scrollController: _scrollController,
               // 只在「全部拉完仍一首都没有」时整页兜底；加载中（含三轮重试
               // 间隙）由骨架占位，不让错误态在重试间隙抢显示。
               status: _error != null && !_isLoading && !_hasAnySectionData
@@ -585,8 +733,54 @@ class _DiscoverPageState extends State<DiscoverPage>
             ),
           ],
         ),
+              ),
+            ),
+          ),
+        ),
+        ),
+          M3EUndoPillHost(request: _undoRequest),
+        ],
       ),
       ),
+    );
+  }
+
+  /// 进入 Launcher 编辑态：暂停轮播自动切换，屏蔽模块内交互。
+  ///
+  /// 手机端排序/显隐/档位/外形全部由编辑态承担（长按拖拽 + ⋯ 菜单），
+  /// 旧底部管理弹层已移除。TV 端遥控器不适合页面拖拽：仍打开 TV 专用
+  /// 管理弹层（见 [_showSectionEditor]）。
+  void _enterEditing() {
+    if (kTvBuild) {
+      _showSectionEditor();
+      return;
+    }
+    if (_editing) return;
+    setState(() => _editing = true);
+    _carouselAutoPlay.setPaused(true);
+  }
+
+  /// 退出编辑态。
+  void _exitEditing() {
+    if (!_editing) return;
+    setState(() => _editing = false);
+    _carouselAutoPlay.setPaused(false);
+  }
+
+  /// 隐藏模块并弹出撤销条；撤销恢复原配置。
+  void _hideSectionWithUndo(
+    DiscoverSection section,
+    DiscoverSectionConfig previous,
+  ) {
+    final next = previous.toggle(section);
+    _updateSectionConfig(next);
+    _undoRequest.value = M3EUndoRequest(
+      label: '已隐藏${section.label}',
+      onUndo: () {
+        if (!mounted) return;
+        _updateSectionConfig(previous);
+      },
+      onConfirm: () {},
     );
   }
 
@@ -600,6 +794,8 @@ class _DiscoverPageState extends State<DiscoverPage>
     }
   }
 
+  /// TV 端专用管理弹层（M3E 线性排序 + 开关）：遥控器不适合页面拖拽，
+  /// TV 仍走旧弹层；手机端该入口已移除（编辑态 ⋯ 菜单承担全部自定义）。
   void _showSectionEditor() {
     showGlassM3EModalSheet(
       context: context, isScrollControlled: true, showDragHandle: true,
@@ -618,14 +814,13 @@ class _DiscoverPageState extends State<DiscoverPage>
 
   /// 新碟与新歌速递默认并排；「卡片发现UI」开启时改为大卡片轮播，
   /// 关闭时保持原来的小封面列表，复用浏览页和 Hero ID。
-  Widget _buildNewAlbumSection() => Selector<KugouProvider, List<KugouAlbumBrief>>(
+  Widget _buildNewAlbumSectionWidget() => Selector<KugouProvider, List<KugouAlbumBrief>>(
         selector: (_, provider) => provider.topAlbums,
         builder: (context, briefs, _) {
           final albums = briefs.map((brief) => brief.toAlbum()).toList();
           final firstId = firstIndexById([for (final album in albums) album.id]);
-          final cardUi = _sectionConfig.cardUi;
-          return SliverToBoxAdapter(
-            child: DiscoverSectionFadeSwap(
+          final cardUi = _sectionConfig.cardUiFor(DiscoverSection.newAlbums);
+          return DiscoverSectionFadeSwap(
               title: '新碟上架',
               loading: _loadingSections.contains(DiscoverSection.newAlbums) &&
                   albums.isEmpty,
@@ -671,8 +866,7 @@ class _DiscoverPageState extends State<DiscoverPage>
                                 (_) => AlbumDetailPage(album: albums[index])),
                           ),
               ),
-            ),
-          );
+            );
         },
       );
 
@@ -700,6 +894,7 @@ class _DiscoverPageState extends State<DiscoverPage>
     return DiscoverSongCarousel(
       songs: displaySongs,
       regionKey: 'discover-newalbum-carousel',
+      autoPlayCoordinator: _carouselAutoPlay,
       onPlay: (index) => _playAlbumFirstSong(top[index]),
       favoriteActionBuilder: (context, index, onToggle) {
         final cs = Theme.of(context).colorScheme;
@@ -924,7 +1119,167 @@ class _DiscoverPageState extends State<DiscoverPage>
   }
 
   Widget _buildPersonalFmSection() {
-    return const SliverToBoxAdapter(child: PersonalFmSection());
+    return PersonalFmSection(
+      coverShape: _sectionConfig.shapeOf(DiscoverSection.personalFm),
+      coverRotation: _sectionConfig.rotationOf(DiscoverSection.personalFm),
+    );
+  }
+
+  /// 紧凑档（1×1 / 2×1 / 2×2）的轻量呈现。
+  ///
+  /// 数据源与整行档完全相同（同一 Provider 字段），不新增任何网络请求；
+  /// 点击行为走与整行档一致的入口（起播 / 打开详情）。
+  Widget _buildSectionMini(DiscoverSection section, DiscoverSectionSize size) {
+    switch (section) {
+      case DiscoverSection.personalFm:
+        // 私人 FM 只允许整行档（allowedSizes 已约束），不会走到紧凑呈现。
+        return const SizedBox.shrink();
+      case DiscoverSection.daily:
+        return _buildSongListMini(
+          section: section,
+          size: size,
+          selector: (_, kugou) => kugou.recommendSongs,
+          title: '每日推荐',
+          onPlay: (all, i) => context
+              .read<PlayerProvider>()
+              .playOnlinePlaylist(all, i),
+          onOpenAll: () => _openSectionDetail(
+            context,
+            _dailyMoreKey,
+            (_) => const DailyRecommendDetailPage(),
+          ),
+        );
+      case DiscoverSection.homeDiscover:
+        return _buildSongListMini(
+          section: section,
+          size: size,
+          selector: (_, kugou) => kugou.homeDiscoverSongs,
+          title: '刷歌推荐',
+          onPlay: (all, i) => _play(i),
+          onOpenAll: () => _openSectionDetail(
+            context,
+            _homeDiscoverMoreKey,
+            (_) => const HomeDiscoverDetailPage(),
+          ),
+        );
+      case DiscoverSection.newSongs:
+        return _buildSongListMini(
+          section: section,
+          size: size,
+          selector: (_, kugou) => kugou.newSongs,
+          title: '新歌速递',
+          onPlay: (all, i) => context
+              .read<PlayerProvider>()
+              .playOnlinePlaylist(all, i),
+          onOpenAll: () => _openSectionDetail(
+            context,
+            _newSongMoreKey,
+            (_) => const NewSongDetailPage(),
+          ),
+        );
+      case DiscoverSection.conceptNewSong:
+        return _buildSongListMini(
+          section: section,
+          size: size,
+          selector: (_, kugou) => kugou.conceptNewSongs,
+          title: '概念新歌速递',
+          onPlay: (all, i) => context
+              .read<PlayerProvider>()
+              .playOnlinePlaylist(all, i),
+          onOpenAll: () => _openSectionDetail(
+            context,
+            _conceptNewSongMoreKey,
+            (_) => const ConceptNewSongDetailPage(),
+          ),
+        );
+      case DiscoverSection.newAlbums:
+        return _buildNewAlbumsMini(size);
+      case DiscoverSection.discoveryCards:
+        // 组本身不再渲染内容；每张卡是独立槽位，已在 _buildSection 提前分发。
+        return const SizedBox.shrink();
+      case DiscoverSection.conceptCard1 || DiscoverSection.conceptCard2 ||
+      DiscoverSection.conceptCard3 || DiscoverSection.conceptCard4 ||
+      DiscoverSection.conceptCard5 || DiscoverSection.conceptCard6 ||
+      DiscoverSection.conceptCard7 || DiscoverSection.conceptCard8 ||
+      DiscoverSection.conceptCard9 || DiscoverSection.conceptCard10:
+        // 槽位在 _buildSection 已提前分发；这里仅为 switch 穷尽。
+        return const SizedBox.shrink();
+    }
+  }
+
+  /// 玻璃态顶部内衬（页面 context，Scaffold 之上取）：顶栏总高 + 1×遮罩
+  /// overhang。State 级取值避免 body 子树 MediaQuery 遮蔽（Scaffold 给
+  /// body 注入的 padding 改写会让 viewPadding.top 读空）。overhang 取单倍
+  /// 而非 WithMask 的双倍：首行直接从遮罩渐隐区边缘开始，留白感减半，
+  /// 仍不被顶栏压住。
+  double get _glassTopInset =>
+      glassTopContentInset(context) +
+      (glassAppBarFloats() ? kGlassTopOverhang : 0);
+
+  bool _sectionLoading(DiscoverSection section) =>
+      _loadingSections.contains(section);
+
+  Widget _buildSongListMini({
+    required DiscoverSection section,
+    required DiscoverSectionSize size,
+    required List<KugouSongDetail> Function(BuildContext, KugouProvider) selector,
+    required String title,
+    required void Function(List<Song> all, int index) onPlay,
+    required VoidCallback onOpenAll,
+  }) {
+    return Selector<KugouProvider, ({List<Song> songs, String? cover, String? songId, bool playing})>(
+      selector: (_, kugou) {
+        final details = selector(context, kugou);
+        final all = details.map((e) => e.toSong()).toList();
+        final first = all.isEmpty ? null : all.first;
+        final player = context.read<PlayerProvider>();
+        return (
+          songs: all,
+          cover: first?.artworkUri,
+          songId: first?.id,
+          playing: first != null && player.currentSong?.id == first.id && player.isPlaying,
+        );
+      },
+      builder: (context, data, _) {
+        final songs = data.songs;
+        final first = songs.isEmpty ? null : songs.first;
+        return DiscoverMiniCard(
+          title: title,
+          subtitle: first?.title,
+          artworkUri: data.cover,
+          songId: data.songId,
+          size: size,
+          playing: data.playing,
+          loading: _sectionLoading(section) && songs.isEmpty,
+          emptyText: songs.isEmpty ? '暂无内容' : null,
+          onTap: onOpenAll,
+          onPlay: first == null ? null : () => onPlay(songs, 0),
+        );
+      },
+    );
+  }
+
+  Widget _buildNewAlbumsMini(DiscoverSectionSize size) {
+    return Selector<KugouProvider, List<KugouAlbumBrief>>(
+      selector: (_, provider) => provider.topAlbums,
+      builder: (context, briefs, _) {
+        final albums = briefs.map((brief) => brief.toAlbum()).toList();
+        final first = albums.isEmpty ? null : albums.first;
+        return DiscoverMiniCard(
+          title: '新碟上架',
+          subtitle: first?.name,
+          artworkUri: first?.artworkUri,
+          size: size,
+          icon: Icons.album_outlined,
+          loading: _sectionLoading(DiscoverSection.newAlbums) && albums.isEmpty,
+          emptyText: albums.isEmpty ? '暂无新碟' : null,
+          onTap: () => AdaptiveNav.openDetail(
+            context,
+            (_) => const NewAlbumBrowsePage(),
+          ),
+        );
+      },
+    );
   }
 
   /// 列表形态的歌曲行（「卡片发现UI」关闭时使用）。
@@ -953,13 +1308,13 @@ class _DiscoverPageState extends State<DiscoverPage>
   /// 竖排前四首列表（[SongListItem]，带正在播高亮与收藏）。
   ///
   /// 全部仍在标题右侧的 `›` 里。
-  Widget _buildDailySection(ColorScheme cs) {
+  Widget _buildDailySectionWidget(ColorScheme cs) {
     return Selector<KugouProvider, List<KugouSongDetail>>(
       selector: (_, kugou) => kugou.recommendSongs,
       builder: (context, songs, _) {
         final all = songs.map((e) => e.toSong()).toList();
         final top = all.take(10).toList();
-        final cardUi = _sectionConfig.cardUi;
+        final cardUi = _sectionConfig.cardUiFor(DiscoverSection.daily);
         // 打开详情页的闭包：标题右侧 › 与末页左拉「松手查看更多」共用同一入口
         void openDetail() => _openSectionDetail(
               context,
@@ -968,8 +1323,7 @@ class _DiscoverPageState extends State<DiscoverPage>
             );
         // 数据到达即预热首屏封面：滚入视野时命中缓存、首帧有图
         if (cardUi) _prefetchSectionArtwork([for (final s in top) s.artworkUri]);
-        return SliverToBoxAdapter(
-          child: DiscoverSectionFadeSwap(
+        return DiscoverSectionFadeSwap(
             title: '每日推荐',
             loading: _loadingSections.contains(DiscoverSection.daily) &&
                 songs.isEmpty,
@@ -1002,6 +1356,7 @@ class _DiscoverPageState extends State<DiscoverPage>
                         ? DiscoverSongCarousel(
                             songs: top,
                             regionKey: 'discover-daily-carousel',
+                            autoPlayCoordinator: _carouselAutoPlay,
                             // 起播只由卡片内「播放」按钮触发
                             onPlay: (i) => context
                                 .read<PlayerProvider>()
@@ -1018,8 +1373,7 @@ class _DiscoverPageState extends State<DiscoverPage>
                                 .playOnlinePlaylist(all, i),
                           ),
                   ),
-          ),
-        );
+          );
       },
     );
   }
@@ -1029,21 +1383,20 @@ class _DiscoverPageState extends State<DiscoverPage>
   ///
   /// 渲染前 10 首：第一屏多给一些挑选余地；更多的一批在右侧 `›` 的
   /// 详情页里靠上滑继续（[KugouProvider.fetchMoreHomeDiscover]）。
-  Widget _buildHomeDiscoverSection(ColorScheme cs) {
+  Widget _buildHomeDiscoverSectionWidget(ColorScheme cs) {
     return Selector<KugouProvider, List<KugouSongDetail>>(
       selector: (_, kugou) => kugou.homeDiscoverSongs,
       builder: (context, details, _) {
         final all = details.map((e) => e.toSong()).toList();
         final top = all.take(10).toList();
-        final cardUi = _sectionConfig.cardUi;
+        final cardUi = _sectionConfig.cardUiFor(DiscoverSection.homeDiscover);
         // 打开详情页的闭包：标题右侧 › 与末页左拉「松手查看更多」共用同一入口
         void openDetail() => _openSectionDetail(
               context,
               _homeDiscoverMoreKey,
               (_) => const HomeDiscoverDetailPage(),
             );
-        return SliverToBoxAdapter(
-          child: DiscoverSectionFadeSwap(
+        return DiscoverSectionFadeSwap(
             title: '刷歌推荐',
             loading: _loadingSections.contains(DiscoverSection.homeDiscover) &&
                 details.isEmpty,
@@ -1073,6 +1426,7 @@ class _DiscoverPageState extends State<DiscoverPage>
                         ? DiscoverSongCarousel(
                             songs: top,
                             regionKey: 'discover-home-carousel',
+                            autoPlayCoordinator: _carouselAutoPlay,
                             // 走统一的 _play，起播同样要装填补货器
                             onPlay: _play,
                             onFavoriteToggle: (i) =>
@@ -1082,8 +1436,7 @@ class _DiscoverPageState extends State<DiscoverPage>
                           )
                         : _buildSongRows(all.take(4).toList(), onTap: _play),
                   ),
-          ),
-        );
+          );
       },
     );
   }
@@ -1091,21 +1444,20 @@ class _DiscoverPageState extends State<DiscoverPage>
   /// 新歌速递：「卡片发现UI」开启时横滑轮播（前 10 首），关闭时为原来的
   /// 竖排前四首列表。榜单的全量在右侧 `›` 的详情页里靠触底翻页继续取
   /// （[KugouProvider.fetchMoreNewSongs]）。
-  Widget _buildNewSongSection(ColorScheme cs) {
+  Widget _buildNewSongSectionWidget(ColorScheme cs) {
     return Selector<KugouProvider, List<KugouSongDetail>>(
       selector: (_, kugou) => kugou.newSongs,
       builder: (context, details, _) {
         final all = details.map((e) => e.toSong()).toList();
         final top = all.take(10).toList();
-        final cardUi = _sectionConfig.cardUi;
+        final cardUi = _sectionConfig.cardUiFor(DiscoverSection.newSongs);
         // 打开详情页的闭包：标题右侧 › 与末页左拉「松手查看更多」共用同一入口
         void openDetail() => _openSectionDetail(
               context,
               _newSongMoreKey,
               (_) => const NewSongDetailPage(),
             );
-        return SliverToBoxAdapter(
-          child: DiscoverSectionFadeSwap(
+        return DiscoverSectionFadeSwap(
             title: '新歌速递',
             loading: _loadingSections.contains(DiscoverSection.newSongs) &&
                 details.isEmpty,
@@ -1137,6 +1489,7 @@ class _DiscoverPageState extends State<DiscoverPage>
                         ? DiscoverSongCarousel(
                             songs: top,
                             regionKey: 'discover-newcarousel',
+                            autoPlayCoordinator: _carouselAutoPlay,
                             // 不接 HomeDiscoverRefill / _play：这是固定榜单，点第 10 首
                             // 之后接的是榜单第 11 首，不是「再刷一批」，续播器对它没有意义。
                             onPlay: (i) => context
@@ -1154,9 +1507,202 @@ class _DiscoverPageState extends State<DiscoverPage>
                                 .playOnlinePlaylist(all, i),
                           ),
                   ),
-          ),
-        );
+          );
       },
+    );
+  }
+
+  /// 概念新歌速递：与标准版「新歌速递」同构（卡片 UI 横滑 / 列表竖排前四），
+  /// 数据来自概念版批次流 `/newsong/recommend`，全量在详情页触底续拉。
+  Widget _buildConceptNewSongSectionWidget(ColorScheme cs) {
+    return Selector<KugouProvider, List<KugouSongDetail>>(
+      selector: (_, kugou) => kugou.conceptNewSongs,
+      builder: (context, details, _) {
+        final all = details.map((e) => e.toSong()).toList();
+        final top = all.take(10).toList();
+        final cardUi = _sectionConfig.cardUiFor(DiscoverSection.conceptNewSong);
+        void openDetail() => _openSectionDetail(
+              context,
+              _conceptNewSongMoreKey,
+              (_) => const ConceptNewSongDetailPage(),
+            );
+        return DiscoverSectionFadeSwap(
+            title: '概念新歌速递',
+            loading: _loadingSections.contains(DiscoverSection.conceptNewSong) &&
+                details.isEmpty,
+            skeleton: cardUi
+                ? const DiscoverSongCardsSkeleton()
+                : const DiscoverSongRowsSkeleton(),
+            content: details.isEmpty
+                ? const SizedBox.shrink()
+                : _SectionBlock(
+                    title: '概念新歌速递',
+                    trailing: KeyedSubtree(
+                      key: _conceptNewSongMoreKey,
+                      child: cardUi
+                          ? SectionSplitEntry(
+                              onPlayAll: () => context
+                                  .read<PlayerProvider>()
+                                  .playOnlinePlaylist(all, 0),
+                              onOpenAll: openDetail,
+                            )
+                          : AppIconButton(
+                              tooltip: '查看全部概念新歌速递',
+                              onPressed: openDetail,
+                              icon: const Icon(Icons.chevron_right),
+                            ),
+                    ),
+                    child: cardUi
+                        ? DiscoverSongCarousel(
+                            songs: top,
+                            regionKey: 'discover-concept-newcarousel',
+                            autoPlayCoordinator: _carouselAutoPlay,
+                            onPlay: (i) => context
+                                .read<PlayerProvider>()
+                                .playOnlinePlaylist(all, i),
+                            onFavoriteToggle: (i) =>
+                                _toggleOnlineFavorite(top[i]),
+                            onSeeMore: openDetail,
+                          )
+                        : _buildSongRows(
+                            all.take(4).toList(),
+                            onTap: (i) => context
+                                .read<PlayerProvider>()
+                                .playOnlinePlaylist(all, i),
+                          ),
+                  ),
+          );
+      },
+    );
+  }
+
+  /// 概念发现卡片：聚合概念版发现页的歌曲类卡片（单曲类模块 + AI 免费听）。
+  /// 频道 / 长音频 / 实验室 / 曲风盲盒在模型层已过滤。
+  ///
+  /// **一张卡 = 一个独立区块**：每张卡用 [_SectionBlock] 渲染，标题取
+  /// `card_info.card_title`，与「每日推荐 / 新歌速递」同级，不再套在一个父标题里
+  /// 当子块。上游几张就渲染几块（最多约 10 张），不做「只露 3 张 + 查看剩余」的
+  /// 折叠——那样每张卡只剩一行小标题，卡片自己的标题几乎看不见。
+  ///
+  /// 卡片流是整批替换：不再提供单卡刷新入口，卡片换批由下拉刷新整页触发。
+  /// 一张概念卡片槽位：按 index 从 kugou.discoverCards 取对应卡片渲染。
+  ///
+  /// 每个槽位现在是可独立排序/显隐/调档位/外形/旋转的网格条目；整行档沿用
+  /// 原来的「区块级标题 + 轮播/列表」，紧凑档走 [_buildConceptCardSlotMini]。
+  Widget _buildConceptCardSlot(DiscoverSection slot, DiscoverSectionSize size) {
+    final index = conceptCardIndex(slot);
+    return Selector<KugouProvider, List<DiscoverCard>>(
+      selector: (_, kugou) => kugou.discoverCards,
+      builder: (context, cards, _) {
+        final loading = _loadingSections.contains(DiscoverSection.discoveryCards) &&
+            cards.isEmpty;
+        final hasCard = index >= 0 && index < cards.length;
+        final cardUi = _sectionConfig.cardUiForSlot(slot);
+        if (loading) {
+          // 每张可见槽位都渲染自己的骨架（与数据到达后的槽位数同构），否则
+          // 只有第一张有扫光、其余只剩外层格子轮廓（概念卡片 2…N 全灰）。
+          // 紧凑档：复用 DiscoverMiniCard 的 loading 骨架——它按当前外形的安全区
+          // 内缩并铺满扫光块（异形如 gem/arch 也能看到高光掠过）；外层不套带
+          // 标题的 FadeSwap，与紧凑档真实内容排版一致。
+          if (size != DiscoverSectionSize.full) {
+            return DiscoverMiniCard(title: slot.label, size: size, loading: true);
+          }
+          return DiscoverSectionFadeSwap(
+            title: slot.label,
+            loading: true,
+            skeleton: cardUi
+                ? const DiscoverSongCardsSkeleton()
+                : const DiscoverSongRowsSkeleton(),
+            content: const SizedBox.shrink(),
+          );
+        }
+        if (!hasCard) return const SizedBox.shrink();
+        if (size == DiscoverSectionSize.full) {
+          return _buildConceptCardBlock(slot, cards[index], cardUi);
+        }
+        return _buildConceptCardSlotMini(slot, cards[index], size);
+      },
+    );
+  }
+
+  /// 紧凑档的概念卡片：复用 DiscoverMiniCard 的安全区排版与播放入口。
+  ///
+  /// 点击行为与其他区块紧凑卡一致：点卡片本体进入歌曲列表详情页，
+  /// 起播只走卡片内播放钮（与 [_buildSongListMini] 同口径）。
+  Widget _buildConceptCardSlotMini(
+    DiscoverSection slot,
+    DiscoverCard card,
+    DiscoverSectionSize size,
+  ) {
+    final songs = card.songs.map((e) => e.toSong()).toList();
+    final first = songs.isEmpty ? null : songs.first;
+    return DiscoverMiniCard(
+      title: card.title,
+      subtitle: first?.title,
+      artworkUri: first?.artworkUri,
+      songId: first?.id,
+      size: size,
+      playing: first != null &&
+          context.read<PlayerProvider>().currentSong?.id == first.id &&
+          context.read<PlayerProvider>().isPlaying,
+      emptyText: songs.isEmpty ? '暂无内容' : null,
+      semanticLabel: card.title,
+      onTap: () => _openSectionDetail(
+        context,
+        _conceptCardMoreKeys[slot]!,
+        (_) => DiscoverCardDetailPage(cardIndex: conceptCardIndex(slot)),
+      ),
+      onPlay: first == null
+          ? null
+          : () => context.read<PlayerProvider>().playOnlinePlaylist(songs, 0),
+    );
+  }
+
+  /// 单张概念卡片（整行）：区块级标题（卡片自带 title）+ 前 4 首（列表形态）；
+  /// 卡片 UI 形态下用前 10 首轮播。
+  Widget _buildConceptCardBlock(
+    DiscoverSection slot,
+    DiscoverCard card,
+    bool cardUi,
+  ) {
+    final songs = card.songs.map((e) => e.toSong()).toList();
+    if (songs.isEmpty) return const SizedBox.shrink();
+    final top = songs.take(cardUi ? 10 : 4).toList();
+    // 「查看全部」与整行档其他区块一致：进入该卡的歌曲列表详情页。
+    void openDetail() => _openSectionDetail(
+          context,
+          _conceptCardMoreKeys[slot]!,
+          (_) => DiscoverCardDetailPage(cardIndex: conceptCardIndex(slot)),
+        );
+    return _SectionBlock(
+      title: card.title,
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          AppIconButton(
+            key: const ValueKey('discover-cards-open-all'),
+            tooltip: '查看全部${card.title}',
+            onPressed: openDetail,
+            icon: const Icon(Icons.chevron_right),
+          ),
+        ],
+      ),
+      child: cardUi
+          ? DiscoverSongCarousel(
+              songs: top,
+              regionKey: 'discover-concept-card-${card.cardId}',
+              autoPlayCoordinator: _carouselAutoPlay,
+              onPlay: (i) => context
+                  .read<PlayerProvider>()
+                  .playOnlinePlaylist(songs, i),
+              onFavoriteToggle: (i) => _toggleOnlineFavorite(top[i]),
+            )
+          : _buildSongRows(
+              top,
+              onTap: (i) => context
+                  .read<PlayerProvider>()
+                  .playOnlinePlaylist(songs, i),
+            ),
     );
   }
 
@@ -1935,6 +2481,399 @@ class _NewSongDetailPageState extends State<NewSongDetailPage> {
                     );
                   },
                 ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// 概念新歌速递详情页：批次流续拉（`/newsong/recommend`）。
+///
+/// 与 [NewSongDetailPage] 同构，但没有页码：触底调 provider 的
+/// [KugouProvider.fetchMoreConceptNewSongs]，锚点（`session`）与去重历史都在
+/// provider 里维护；短批 / 空批即到底。
+class ConceptNewSongDetailPage extends StatefulWidget {
+  const ConceptNewSongDetailPage({super.key});
+
+  @override
+  State<ConceptNewSongDetailPage> createState() =>
+      _ConceptNewSongDetailPageState();
+}
+
+class _ConceptNewSongDetailPageState extends State<ConceptNewSongDetailPage> {
+  bool _isLoading = true;
+  bool _loadingMore = false;
+  bool _hasMore = true;
+
+  final ScrollController _scrollController = ScrollController();
+
+  @override
+  void initState() {
+    super.initState();
+    _scrollController.addListener(_onScroll);
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      // 不传 forceRefresh：发现页区块刚消费过 5 分钟 TTL，这里重复请求只是浪费。
+      await context.read<KugouProvider>().getConceptNewSongs();
+      if (!mounted) return;
+      setState(() => _isLoading = false);
+      await _fillUntilScrollable();
+    });
+  }
+
+  @override
+  void dispose() {
+    _scrollController.removeListener(_onScroll);
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  void _onScroll() {
+    if (!_scrollController.hasClients) return;
+    if (_scrollController.position.pixels >=
+        _scrollController.position.maxScrollExtent - 200) {
+      _loadMore();
+    }
+  }
+
+  static const int _maxAutoFillRounds = 4;
+  bool _autoFilling = false;
+
+  Future<void> _fillUntilScrollable() async {
+    if (_autoFilling) return;
+    _autoFilling = true;
+    try {
+      for (var round = 0; round < _maxAutoFillRounds; round++) {
+        if (!mounted || !_hasMore) return;
+        await WidgetsBinding.instance.endOfFrame;
+        if (!mounted) return;
+        if (_scrollController.hasClients &&
+            _scrollController.position.maxScrollExtent > 0) {
+          return;
+        }
+        await _loadMore();
+      }
+    } finally {
+      _autoFilling = false;
+    }
+  }
+
+  Future<void> _loadMore() async {
+    if (_loadingMore || !_hasMore) return;
+    setState(() => _loadingMore = true);
+    try {
+      await _loadMoreBatch();
+    } finally {
+      if (mounted) setState(() => _loadingMore = false);
+    }
+  }
+
+  Future<void> _loadMoreBatch() async {
+    final kugou = context.read<KugouProvider>();
+    final fresh = await kugou.fetchMoreConceptNewSongs();
+    if (!mounted) return;
+    setState(() => _hasMore = fresh.isNotEmpty);
+    await _fillUntilScrollable();
+  }
+
+  Widget _buildListFooter(BuildContext context) {
+    if (_loadingMore) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 16),
+        child: Center(child: M3EContainedLoadingIndicator(width: 48, height: 48)),
+      );
+    }
+    final cs = Theme.of(context).colorScheme;
+    final tt = Theme.of(context).textTheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 16),
+      child: Center(
+        child: Text(
+          _hasMore ? '继续上滑加载更多' : '没有更多了',
+          style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final tt = Theme.of(context).textTheme;
+    return ListenableBuilder(
+      listenable: kLiquidGlassEnabled,
+      builder: (context, _) {
+        final glass = glassAppBarFloats();
+        return Scaffold(
+          extendBodyBehindAppBar: glass,
+          appBar: ScrollAwareAppBar(
+            title: '概念新歌速递',
+            opaque: true,
+            actions: [
+              Selector<KugouProvider, int>(
+                selector: (_, kugou) => kugou.conceptNewSongs.length,
+                builder: (context, count, _) {
+                  if (count == 0) return const SizedBox.shrink();
+                  return AppIconButton(
+                    icon: const Icon(Icons.play_arrow),
+                    tooltip: '播放全部',
+                    onPressed: () {
+                      final songs = context
+                          .read<KugouProvider>()
+                          .conceptNewSongs
+                          .map((e) => e.toSong())
+                          .toList();
+                      context
+                          .read<PlayerProvider>()
+                          .playOnlinePlaylist(songs, 0);
+                    },
+                  );
+                },
+              ),
+            ],
+          ),
+          body: ContentWidth(
+            child: SecondaryMiniPlayerHost(
+              tabId: 'discover',
+              child: _isLoading
+                  ? const Center(child: M3ELoadingIndicator())
+                  : Selector<KugouProvider, List<KugouSongDetail>>(
+                      selector: (_, kugou) => kugou.conceptNewSongs,
+                      builder: (context, details, _) {
+                        final songs = details.map((e) => e.toSong()).toList();
+                        if (songs.isEmpty) {
+                          return Center(
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(
+                                  Icons.music_off,
+                                  size: 48,
+                                  color: cs.onSurfaceVariant.withValues(alpha: 0.5),
+                                ),
+                                const Gap(AppSpacing.md),
+                                Text(
+                                  '暂无数据',
+                                  style: tt.titleMedium?.copyWith(
+                                      color: cs.onSurfaceVariant),
+                                ),
+                                const Gap(AppSpacing.lg),
+                                FilledButton.tonal(
+                                  onPressed: () async {
+                                    setState(() => _isLoading = true);
+                                    await context
+                                        .read<KugouProvider>()
+                                        .getConceptNewSongs(forceRefresh: true);
+                                    if (mounted) {
+                                      setState(() => _isLoading = false);
+                                    }
+                                  },
+                                  child: const Text('重试'),
+                                ),
+                              ],
+                            ),
+                          );
+                        }
+                        final hasCurrentSong = context.select<PlayerProvider, bool>(
+                          (player) => player.currentSong != null,
+                        );
+                        final miniPlayerInset =
+                            BottomChromeScope.playerContentBottomInsetOf(
+                          context,
+                          hasPlayer: hasCurrentSong &&
+                              !kTvBuild &&
+                              !isDesktopLayout(context),
+                        );
+                        return Column(
+                          children: [
+                            Expanded(
+                              child: TvScrollRegion(
+                                memoryKey: 'tv/discover-concept-newsong-detail',
+                                horizontalEdge: DpadEdgeBehavior.leave,
+                                child: ListView.builder(
+                                  controller: _scrollController,
+                                  padding: EdgeInsets.fromLTRB(
+                                    AppSpacing.lg,
+                                    glassTopContentInsetWithMask(context),
+                                    AppSpacing.lg,
+                                    AppSpacing.lg +
+                                        math.max(
+                                          MediaQuery.paddingOf(context).bottom,
+                                          miniPlayerInset,
+                                        ),
+                                  ),
+                                  itemCount: songs.length + 1,
+                                  itemBuilder: (context, index) {
+                                    if (index == songs.length) {
+                                      return _buildListFooter(context);
+                                    }
+                                    return SongListItem(
+                                      song: songs[index],
+                                      trailingActions:
+                                          SongTrailingActions.favoriteAndMore,
+                                      onTap: () => context
+                                          .read<PlayerProvider>()
+                                          .playOnlinePlaylist(songs, index),
+                                    );
+                                  },
+                                ),
+                              ),
+                            ),
+                          ],
+                        );
+                      },
+                    ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// 概念发现卡片的歌曲列表详情页。
+///
+/// 与发现页其他区块的「查看全部」一致：紧凑档点卡片本体、整行档点区块
+/// 标题右侧 `›` 进入；点列表行起播，顶栏「播放全部」从第一首起播整卡。
+///
+/// 数据直接取 [KugouProvider.discoverCards] 的对应槽位（发现页已加载过，
+/// 不重复请求）；「换一批」后卡片内容整体替换，本页随 Selector 重建。
+class DiscoverCardDetailPage extends StatefulWidget {
+  const DiscoverCardDetailPage({super.key, required this.cardIndex});
+
+  /// 卡片在 [KugouProvider.discoverCards] 中的槽位序号（0 基）。
+  final int cardIndex;
+
+  @override
+  State<DiscoverCardDetailPage> createState() =>
+      _DiscoverCardDetailPageState();
+}
+
+class _DiscoverCardDetailPageState extends State<DiscoverCardDetailPage> {
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final tt = Theme.of(context).textTheme;
+    // 顶部标题跟随当前卡片的真实标题；数据未到 / 索引越界 / 标题为空时回退。
+    final cards = context.select<KugouProvider, List<DiscoverCard>>(
+      (k) => k.discoverCards,
+    );
+    final detailCard = widget.cardIndex >= 0 && widget.cardIndex < cards.length
+        ? cards[widget.cardIndex]
+        : null;
+    final detailTitle = (detailCard?.title ?? '').trim().isEmpty
+        ? '概念卡片'
+        : detailCard!.title;
+    return ListenableBuilder(
+      listenable: kLiquidGlassEnabled,
+      builder: (context, _) {
+        final glass = glassAppBarFloats();
+        return Scaffold(
+          extendBodyBehindAppBar: glass,
+          appBar: ScrollAwareAppBar(
+            title: detailTitle,
+            opaque: true,
+            actions: [
+              Selector<KugouProvider, List<DiscoverCard>>(
+                selector: (_, kugou) => kugou.discoverCards,
+                builder: (context, cards, _) {
+                  final card = widget.cardIndex >= 0 &&
+                          widget.cardIndex < cards.length
+                      ? cards[widget.cardIndex]
+                      : null;
+                  if (card == null) return const SizedBox.shrink();
+                  return AppIconButton(
+                    icon: const Icon(Icons.play_arrow),
+                    tooltip: '播放全部',
+                    onPressed: () {
+                      final songs = card.songs.map((e) => e.toSong()).toList();
+                      if (songs.isEmpty) return;
+                      context
+                          .read<PlayerProvider>()
+                          .playOnlinePlaylist(songs, 0);
+                    },
+                  );
+                },
+              ),
+            ],
+          ),
+          body: ContentWidth(
+            child: SecondaryMiniPlayerHost(
+              tabId: 'discover',
+              child: Selector<KugouProvider, List<DiscoverCard>>(
+                selector: (_, kugou) => kugou.discoverCards,
+                builder: (context, cards, _) {
+                  final card = widget.cardIndex >= 0 &&
+                          widget.cardIndex < cards.length
+                      ? cards[widget.cardIndex]
+                      : null;
+                  if (card == null) {
+                    return Center(
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(
+                            Icons.music_off,
+                            size: 48,
+                            color: cs.onSurfaceVariant.withValues(alpha: 0.5),
+                          ),
+                          const Gap(AppSpacing.md),
+                          Text(
+                            '暂无内容',
+                            style: tt.titleMedium?.copyWith(
+                                color: cs.onSurfaceVariant),
+                          ),
+                        ],
+                      ),
+                    );
+                  }
+                  final songs = card.songs.map((e) => e.toSong()).toList();
+                  final hasCurrentSong = context.select<PlayerProvider, bool>(
+                    (player) => player.currentSong != null,
+                  );
+                  final miniPlayerInset =
+                      BottomChromeScope.playerContentBottomInsetOf(
+                    context,
+                    hasPlayer: hasCurrentSong &&
+                        !kTvBuild &&
+                        !isDesktopLayout(context),
+                  );
+                  return Column(
+                    children: [
+                      Expanded(
+                        child: TvScrollRegion(
+                          memoryKey: 'tv/discover-concept-card-detail',
+                          horizontalEdge: DpadEdgeBehavior.leave,
+                          child: ListView.builder(
+                            padding: EdgeInsets.fromLTRB(
+                              AppSpacing.lg,
+                              glassTopContentInsetWithMask(context),
+                              AppSpacing.lg,
+                              AppSpacing.lg +
+                                  math.max(
+                                    MediaQuery.paddingOf(context).bottom,
+                                    miniPlayerInset,
+                                  ),
+                            ),
+                            itemCount: songs.length,
+                            itemBuilder: (context, index) {
+                              return SongListItem(
+                                song: songs[index],
+                                trailingActions:
+                                    SongTrailingActions.favoriteAndMore,
+                                onTap: () => context
+                                    .read<PlayerProvider>()
+                                    .playOnlinePlaylist(songs, index),
+                              );
+                            },
+                          ),
+                        ),
+                      ),
+                    ],
+                  );
+                },
+              ),
             ),
           ),
         );

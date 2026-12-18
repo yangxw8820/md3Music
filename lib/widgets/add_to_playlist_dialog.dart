@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:m3e_core/m3e_core.dart';
 
 import '../core/utils/app_toast.dart';
+import '../data/models/song.dart';
 import '../services/kugou_api/kugou_api_client.dart';
 import '../services/kugou_api/kugou_models.dart';
 import '../utils/playlist_order_utils.dart';
@@ -21,6 +22,13 @@ Future<void> showAddToPlaylistDialog(
   BuildContext context,
   dynamic song,
 ) async {
+  // 云盘歌曲是无效写入：id 为云盘文件 hash 而非官方曲库 hash，写进用户歌单
+  // 后在歌单里刷不出这条记录（见 Song.supportsLibraryWrite）。UI 侧已不提供
+  // 入口，这里再兜一层，防止将来新增调用点把云盘歌带进来。
+  if (song is Song && !song.supportsLibraryWrite) {
+    showToast('云盘歌曲不支持添加到歌单', long: true);
+    return;
+  }
   final api = KugouApiClient();
   if (!api.isLoggedIn) {
     showToast('请先登录', long: true);

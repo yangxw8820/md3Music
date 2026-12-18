@@ -108,6 +108,87 @@ void main() {
     }
   });
 
+  // 云盘歌曲（isCloud）的 id 是云盘文件 hash，写不进「我喜欢」也刷不出歌单
+  // 记录，属无效写入：红心与「添加到歌单」两个入口都不给（Song.supportsLibraryWrite）。
+  group('云盘歌曲不提供无效写入入口', () {
+    final cloudSong = song.copyWith(
+      id: 'cloud-hash-target',
+      title: '云盘曲目',
+      isCloud: true,
+    );
+
+    testWidgets('full 档：没有红心，时长与三点保留', (tester) async {
+      final env = (await tester.runAsync(boot))!;
+      try {
+        await tester.pumpWidget(env.host(SongListItem(song: cloudSong)));
+        await tester.pump();
+
+        expect(find.byIcon(Icons.favorite_border), findsNothing);
+        expect(find.text(cloudSong.displayDuration), findsOneWidget);
+        expect(find.byIcon(Icons.more_vert), findsOneWidget);
+      } finally {
+        await env.dispose(tester);
+      }
+    });
+
+    testWidgets('favoriteOnly 档：只剩行本体，无红心无三点', (tester) async {
+      final env = (await tester.runAsync(boot))!;
+      try {
+        await tester.pumpWidget(
+          env.host(
+            SongListItem(
+              song: cloudSong,
+              trailingActions: SongTrailingActions.favoriteOnly,
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(find.byIcon(Icons.favorite_border), findsNothing);
+        expect(find.byIcon(Icons.more_vert), findsNothing);
+      } finally {
+        await env.dispose(tester);
+      }
+    });
+
+    testWidgets('更多菜单：无收藏项、无添加到歌单，下一首播放仍在', (tester) async {
+      final env = (await tester.runAsync(boot))!;
+      try {
+        await tester.pumpWidget(env.host(SongListItem(song: cloudSong)));
+        await tester.pump();
+        await tester.tap(find.byIcon(Icons.more_vert));
+        await tester.pumpAndSettle();
+
+        expect(find.text('收藏'), findsNothing);
+        expect(find.text('取消收藏'), findsNothing);
+        expect(find.text('添加到歌单'), findsNothing);
+        // 云盘歌曲仍可“下一首播放”（纯本地队列操作，与云端写入无关）
+        expect(find.text('下一首播放'), findsOneWidget);
+        // 云盘专属的“匹配在线”入口不受影响
+        expect(find.text('匹配在线'), findsOneWidget);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await env.dispose(tester);
+      }
+    });
+
+    testWidgets('在线非云盘歌曲仍保留两条入口（对照）', (tester) async {
+      final env = (await tester.runAsync(boot))!;
+      try {
+        await tester.pumpWidget(env.host(SongListItem(song: song)));
+        await tester.pump();
+        await tester.tap(find.byIcon(Icons.more_vert));
+        await tester.pumpAndSettle();
+
+        expect(find.text('收藏'), findsOneWidget);
+        expect(find.text('添加到歌单'), findsOneWidget);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await env.dispose(tester);
+      }
+    });
+  });
+
   for (final kind in [PointerDeviceKind.touch, PointerDeviceKind.mouse]) {
     testWidgets('自由排序整行长按可拖动，右侧仅显示六点手柄：$kind', (tester) async {
       final env = (await tester.runAsync(boot))!;

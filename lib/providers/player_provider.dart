@@ -48,7 +48,6 @@ import '../core/services/remote/playback_headers.dart';
 import '../core/services/remote/remote_download_cache.dart';
 import '../core/services/remote/remote_storage_config.dart';
 import '../core/services/remote/remote_storage_repository.dart';
-import '../core/services/song_stream_cache.dart';
 import '../core/services/viper_master_service.dart';
 import '../data/models/song.dart';
 import '../modules/player/comments_view.dart';
@@ -58,6 +57,7 @@ import '../modules/player/mv_player_page.dart';
 import '../core/utils/app_toast.dart';
 import '../core/utils/audio_format_utils.dart';
 import '../core/utils/local_lyric_loader.dart';
+import '../core/utils/lyric_identity.dart';
 import '../utils/live_filter.dart';
 import '../data/repositories/history_repository.dart';
 import '../data/repositories/player_state_repository.dart';
@@ -70,6 +70,7 @@ import 'package:md3music/widgets/apple_lyrics/models/lyric_line.dart';
 import '../widgets/apple_lyrics/parsers/lyric_parser_chain.dart';
 import 'favorites_provider.dart';
 import 'kugou_provider.dart';
+import 'lyric_selection_controller.dart';
 import 'crossfade_preparation_ticket.dart';
 import 'playback_request_gate.dart';
 import 'playback_progress_gate.dart';
@@ -416,6 +417,12 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   int _currentIndex = -1;
   AppLoopMode _loopMode = AppLoopMode.off;
   bool _shuffleEnabled = false;
+  /// 心动模式（对齐 NeriPlayer）：下一首不看队列，以当前歌为种子向酷狗私人 FM 推荐要一首接着放。
+  bool _heartbeatEnabled = false;
+
+  /// 进入心动模式前的原队列：退出时还原，避免把用户挑好的歌单换成推荐列表。
+  List<Song>? _heartbeatRestoredPlaylist;
+  int _heartbeatRestoredIndex = 0;
   double _volume = 1.0;
   double _speed = 1.0;
   bool _isResolvingUrl = false;
@@ -1291,6 +1298,103 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 音频引擎就绪信号：初始化失败也会完成，不会永久挂起调用方。
   Future<void> get audioReady => _audioReadyCompleter.future;
   Future<void> Function()? onPlaylistEnd;
+
+  /// 心动模式开关（UI 在播放页的模式键进入）。开启时按推荐重建队列（当前歌留在
+  /// 队首，其后全部换成推荐，与私人 FM 起播口径一致），退出时还原用户原来的队列。
+  bool get heartbeatEnabled => _heartbeatEnabled;
+
+  Future<void> setHeartbeat(bool enabled) async {
+    if (enabled == _heartbeatEnabled) return;
+    _resetCrossfadePrepared();
+    if (enabled) {
+      _heartbeatRestoredPlaylist = List.of(_playlist);
+      _heartbeatRestoredIndex = _currentIndex < 0 ? 0 : _currentIndex;
+      _heartbeatEnabled = true;
+      onPlaylistEnd = _heartbeatPlaylistEnd;
+      await _heartbeatRefill(resetQueue: true);
+      // 没在放歌时开心动：按推荐直接起播（整表替换入口会自己走登录检查）
+      if (_currentSong == null && _playlist.isNotEmpty) {
+        await playOnlinePlaylist(List.of(_playlist), 0);
+      }
+    } else {
+      _heartbeatEnabled = false;
+      if (onPlaylistEnd == _heartbeatPlaylistEnd) onPlaylistEnd = null;
+      await _restoreHeartbeatQueue();
+    }
+    notifyListeners();
+  }
+
+  /// 退出心动模式时还原进入前的队列（队列已被推荐替换过的情况）。
+  Future<void> _restoreHeartbeatQueue() async {
+    final restored = _heartbeatRestoredPlaylist;
+    _heartbeatRestoredPlaylist = null;
+    if (restored == null) return;
+    _playlist = restored;
+    _originalPlaylist = List.from(restored);
+    _currentIndex = _heartbeatRestoredIndex.clamp(0, _playlist.length - 1);
+    _savePlaylistIfChanged();
+  }
+
+  /// 队列自然播完：补货后接着播下一首。补货失败按 600ms 退避重试，与私人 FM 页
+  /// 同一条兜底口径（PlayerProvider 只 await 一次 onPlaylistEnd，不重试就彻底静止）。
+  Future<void> _heartbeatPlaylistEnd() async {
+    for (var attempt = 0; attempt < 3; attempt++) {
+      await _heartbeatRefill();
+      if (_currentIndex < 0 || _playlist.length > _currentIndex) break;
+      await Future.delayed(const Duration(milliseconds: 600));
+    }
+    if (_heartbeatEnabled) await next();
+  }
+
+  /// 剩余队列不足时按推荐补货（next() 与队列到底都会先过这里）。
+  Future<void> _heartbeatMaybeRefill() async {
+    if (!_heartbeatEnabled) return;
+    if (_currentIndex < 0 || _playlist.length - _currentIndex <= 2) {
+      await _heartbeatRefill();
+    }
+  }
+
+  /// 拉一批酷狗私人 FM 推荐接进队列。默认接到尾巴（不重复入队、当前歌剔除）；
+  /// [resetQueue] 为 true 时整队列替换成「当前歌 + 推荐」，即心动起播口径。
+  Future<void> _heartbeatRefill({bool resetQueue = false}) async {
+    final kugou = _readKugouProvider();
+    if (kugou == null) return;
+    List<KugouSongDetail> candidates;
+    if (kugou.personalFmSongs.isNotEmpty) {
+      final extra = await kugou.fetchMorePersonalFm(
+        mode: 'normal',
+        songPoolId: 0,
+      );
+      candidates = extra ?? kugou.personalFmSongs;
+    } else {
+      await kugou.getPersonalFm(mode: 'normal', songPoolId: 0);
+      candidates = kugou.personalFmSongs;
+    }
+    if (candidates.isEmpty) return;
+    final songs = candidates.map((e) => e.toSong()).toList();
+    final currentId = _currentSong?.id;
+    if (currentId != null) songs.removeWhere((s) => s.id == currentId);
+    if (songs.isEmpty) return;
+    if (resetQueue) {
+      _playlist = [if (_currentSong != null) _currentSong!, ...songs];
+      _originalPlaylist = List.from(_playlist);
+      _currentIndex = 0;
+      _savePlaylistIfChanged();
+      return;
+    }
+    _playlist.removeWhere((s) => songs.any((n) => n.id == s.id));
+    _playlist.addAll(songs);
+    _originalPlaylist = List.from(_playlist);
+    _savePlaylistIfChanged();
+  }
+
+  /// 从导航上下文取酷狗提供者（与歌词推送同一取法，避免引入新的装配入口）。
+  KugouProvider? _readKugouProvider() {
+    final ctx = appNavigatorKey.currentContext;
+    if (ctx == null || !ctx.mounted) return null;
+    return ctx.read<KugouProvider>();
+  }
+
   // 未登录时尝试播放需联网歌曲,通知 UI 弹窗
   void Function()? onLoginRequired;
 
@@ -1547,6 +1651,10 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     // 事件到达时可能晚于状态恢复的 notifyListeners，这里补推当前歌曲，
     // 否则词幕不会自动连接显示（PlayerProvider 自己监听自己无法感知 Lyricon 启用）。
     LyriconProviderService.instance.addListener(_handleLyriconEnabledChanged);
+    // 歌词源面板切换版本后，词幕（Lyricon）推送也要换成新版本
+    LyricSelectionController.instance.addListener(
+      _handleLyricSelectionChanged,
+    );
   }
 
   String? _artworkGateSongId;
@@ -4240,19 +4348,12 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     _updatePosition(_audioService?.position ?? Duration.zero);
     _recordHistory(song);
     if (song.isOnline && (song.url?.isNotEmpty ?? false)) {
-      // 交叉淡化接管后同样登记「在播缓存键」：此路径不经过 _setUrlAndPlay，
-      // 不登记的话清理缓存可能把刚接管的那首歌删掉。
-      SongStreamCacheService.instance.setPlayingKey(
-        SongStreamCacheService.cacheKeyFor(url: song.url!),
-      );
       // 可选扩展：播放源开始后回调（默认关闭）
       PlayerProvider.onPlaybackSourceStarted?.call(
         song,
         quality ?? _audioQuality.value,
         song.url!,
       );
-    } else {
-      SongStreamCacheService.instance.setPlayingKey(null);
     }
     _updateNotification();
     // 用防抖保存而不是立即 _saveState()：这一帧本来就要跑 UI 重建 + 封面取色，
@@ -4458,11 +4559,6 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     // 一起听房主：房间歌单外的曲目交由守卫拦截（本地队列播放不走此入口）
     if (onRoomOwnerInterceptPlayback?.call(song) ?? false) return;
     _resetAbnormalRetry();
-
-    // 预热「边听边存」代理：本入口用 `_createAudioSource`（同步取 URL）装载，
-    // 必须先把回环服务器与缓存目录准备好，首次播放才能走缓存链路。
-    await SongStreamCacheService.instance.prepare();
-    if (!_isPlaybackRequestCurrent(request)) return;
 
     // 可选扩展：播放前解析本地已持久化的音频（默认关闭，由宿主注入）
     String? cachedPath;
@@ -5288,36 +5384,6 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   }) async {
     final request = playbackRequest ?? _issuePlaybackRequest();
     final song = _currentSong;
-    // 「边听边存」：把在线歌曲的 CDN 直链改写到本地回环代理（命中完整缓存时
-    // 直接给 file://）。只改传给播放器的 URL，`song.url` 保持真实直链——
-    // 通知栏、一起听同步、DLNA 投屏读的仍是原地址。
-    final originalUrl = url;
-    var effectiveUrl = url;
-    if (song != null &&
-        song.isOnline &&
-        !SongStreamCacheService.isProxyUrl(url)) {
-      final rewritten = SongStreamCacheService.instance.rewritePlaybackUrl(
-        url: url,
-      );
-      if (rewritten != null && rewritten.isNotEmpty) {
-        effectiveUrl = rewritten;
-      }
-    }
-    // 响度缓存以「真实直链」为键：URL 被改写成代理地址或本地缓存路径后，
-    // 拿改写后的 URL 查不到值，这里回退到 song.url。
-    final loudnessLookupUrl =
-        (SongStreamCacheService.isProxyUrl(originalUrl) ||
-            originalUrl.startsWith('file:'))
-        ? (song?.url ?? originalUrl)
-        : originalUrl;
-    final cachedLoudness = loudnessForUrl(loudnessLookupUrl);
-    // 告诉缓存服务「当前播的是哪一条」：命中完整缓存时不走写手，
-    // 只有这个标记能保证清理/降上限时不会删掉正在播的文件。
-    SongStreamCacheService.instance.setPlayingKey(
-      song != null && song.isOnline
-          ? SongStreamCacheService.cacheKeyFromPlaybackUrl(effectiveUrl)
-          : null,
-    );
     if (_audioService == null) {
       _logPlaybackEvent(
         'load.end',
@@ -5393,13 +5459,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       if (!_isPlaybackRequestCurrent(request)) return false;
       final loaded = await _runAudioSourceLoad(
         () => _audioService!.setUrl(
-          effectiveUrl,
-          // 响度按「真实直链」查：URL 改写成代理地址后，AudioService 内部
-          // 以 URL 为键的回退查询会失效，这里显式把值带下去。
-          loudnessLufs:
-              _currentSong?.loudnessLufs ?? cachedLoudness?.lufs,
-          loudnessPeakDb:
-              _currentSong?.loudnessPeakDb ?? cachedLoudness?.peak,
+          url,
+          loudnessLufs: _currentSong?.loudnessLufs,
+          loudnessPeakDb: _currentSong?.loudnessPeakDb,
           initialPosition: seekTo,
           tag: mediaTag,
         ),
@@ -6341,6 +6403,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       PlayerProvider.onPlaybackSourceStopped?.call(_currentSong!.id);
     }
 
+    // 心动模式：剩余队列不足时先按推荐补货，避免走「已是最后一首」的停播分支。
+    await _heartbeatMaybeRefill();
+
     // 已到末尾且非列表循环,停止播放(不静默跳到下一首)。
     // 单曲循环例外：手动"下一首"必须能切歌（自动重播由 _handlePlaybackCompleted
     // 负责，这里不再拦截）——多首歌时经下方循环绕回队首，仅一首时重播当前曲，
@@ -7091,15 +7156,23 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// 合并后的播放模式循环（播放器底部只有一个模式按钮）：
-  /// 不循环 → 列表循环 → 单曲循环 → 随机播放 → 不循环。
+  /// 不循环 → 列表循环 → 单曲循环 → 随机播放 → 心动 → 列表循环。
   ///
   /// 随机播放视作「列表循环 + 打乱顺序」，因此进入随机时同时把 loopMode
-  /// 置为 all，退出随机时恢复原始列表顺序并回到不循环。
+  /// 置为 all，退出随机时恢复原始列表顺序。随机之后是心动（推荐接管队列），
+  /// 心动再按一次回到列表循环并还原进入前的歌单。
   Future<void> cyclePlayMode() async {
+    if (_heartbeatEnabled) {
+      // 心动 → 列表循环：交还补货槽位、还原歌单，再回到列表循环
+      await setHeartbeat(false);
+      await _applyLoopMode(AppLoopMode.all);
+      return;
+    }
     if (_shuffleEnabled) {
-      // 随机 → 不循环：先恢复原始顺序，再关掉循环
+      // 随机 → 心动：先恢复原始顺序并关掉循环，再接管队列按推荐续播
       await toggleShuffle();
       await _applyLoopMode(AppLoopMode.off);
+      await setHeartbeat(true);
       return;
     }
     switch (_loopMode) {
@@ -7978,12 +8051,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
           ? null
           : Uri.file(cached).toString();
     }
-    if (song.isOnline) {
-      // 预热边听边存代理：URL 改写是同步的（AudioSource 构造需要服务已就绪），
-      // 这里 await 一次可确保首次播放也走缓存；失败时 rewrite 原样返回。
-      await SongStreamCacheService.instance.prepare();
-      return resolvePlaybackUrlForSource(song);
-    }
+    if (song.isOnline) return song.url;
     final raw = song.localPath;
     if (raw == null || raw.isEmpty) return null;
     // 非 content:// 协议：直接当本地路径用（兼容旧的绝对路径/SMB 路径等）
@@ -8097,6 +8165,31 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   // 避免断开/超时等保持 enabled 的事件反复触发歌词重推
   bool _lyriconWasEnabled = false;
 
+  /// 歌词源面板应用/恢复版本后：清掉推送去重键，让词幕重取新版本歌词。
+  ///
+  /// 身份比对放在异步块里（本地歌曲要先等匹配记忆就绪），不一致时不打扰。
+  void _handleLyricSelectionChanged() {
+    final song = _currentSong;
+    if (song == null) return;
+    final changed = LyricSelectionController.instance.identity;
+    if (changed == null || changed.isEmpty) return;
+    unawaited(() async {
+      try {
+        await SongMatchRepository().ensureLoaded();
+      } catch (_) {
+        // 匹配记忆不可用时按无匹配口径比对
+      }
+      if (_isDisposed) return;
+      final identity = resolveLyricIdentity(
+        song,
+        match: matchInfoForSong(song),
+      );
+      if (identity.key != changed) return;
+      _lastLyriconSongSig = null;
+      _handleLyriconSongChange();
+    }());
+  }
+
   /// 上次 Lyricon 连接状态（用于检测「断开 → 重连成功」边界，重推当前歌曲）。
   LyriconConnectionState _lastLyriconState = LyriconConnectionState.disabled;
 
@@ -8145,6 +8238,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         await SongMatchRepository().ensureLoaded();
         final matchInfo = matchInfoForSong(song);
         final preferOnlineLyrics = matchInfo?.preferOnlineLyrics == true;
+        // 歌词身份统一派生（手动选版以同一身份为键，与播放页/桌面歌词同源）
+        final identity = resolveLyricIdentity(song, match: matchInfo);
 
         // 本地歌曲优先读取内嵌歌词；单曲偏好开启时跳过，直接走在线。
         // 云盘歌曲无本地文件，跳过内嵌读取。
@@ -8170,24 +8265,15 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
           if (ctx != null && ctx.mounted) {
             try {
               final kugou = ctx.read<KugouProvider>();
-              // 本地/云盘歌曲：命中匹配记忆时用在线 hash 精确检索；未命中传空 hash +
-              // "歌名 艺术家" 关键词搜索。搜索词与播放器页面 full_player 保持一致，
-              // 确保 Lyricon 推送与播放器页面命中同一版本歌词。
-              final matchedHash = (matchInfo != null && matchInfo.isMatched)
-                  ? matchInfo.hash
-                  : null;
-              final lyricHash = matchedHash ?? (song.isOnline ? song.id : '');
-              // 用 isUnknownArtist 而非比较单一字面量：一起听跟随端的占位值是
-              // 「未知歌手」、本地侧是「未知艺术家」，只比一个会漏判，
-              // 导致把「未知歌曲 未知歌手」当检索词去搜。
-              final searchName = !isUnknownArtist(song.artist)
-                  ? '${song.title} ${song.artist}'
-                  : song.title;
+              // 歌词身份由 LyricIdentity 统一派生：与播放页/桌面歌词同源，
+              // 用户手动选的版本才对 Lyricon 推送同样生效。
               final lyric = await kugou.getLyric(
-                lyricHash,
-                songName: searchName,
+                identity.hash,
+                songName: identity.searchName,
                 fmt: 'lrc',
-                localIdentity: song.isOnline ? null : song.localPath,
+                localIdentity: identity.localIdentity,
+                durationMs: identity.durationMs,
+                albumAudioId: identity.albumAudioId,
               );
               if (token != _lyriconFetchToken) return;
               final text = lyric?.displayLyric;
@@ -8351,6 +8437,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     LyriconProviderService.instance.removeListener(
       _handleLyriconEnabledChanged,
     );
+    LyricSelectionController.instance.removeListener(
+      _handleLyricSelectionChanged,
+    );
     if (_outputModeListener != null) {
       OutputModeCoordinator.instance.removeListener(_outputModeListener!);
       _outputModeListener = null;
@@ -8399,20 +8488,12 @@ class AudioServiceLoader {
 
 /// 选择「流式 source」使用的播放 URL（纯逻辑，便于单测回归）。
 ///
-/// - 在线歌曲：优先命中「边听边存」缓存（`file://`），否则改写为本地回环代理
-///   URL，由代理边转发边写盘；代理未就绪（Web/启动极早期/单测）时原样返回，
-///   播放行为与改造前完全一致；
-/// - WebDAV：直接用 `song.url` 流式播放
-///   （`localPath` 无意义，为空会得到空 URL 导致播放失败）；
+/// - 在线歌曲 / WebDAV：直接用 `song.url` 流式播放
+///   （WebDAV 的 `localPath` 无意义，为空会得到空 URL 导致播放失败）；
 /// - 本地 / FTP：优先已下载的本地路径 `localPath`，回退 `song.url`。
 @visibleForTesting
 String? resolvePlaybackUrlForSource(Song song) {
-  if (song.isOnline) {
-    return SongStreamCacheService.instance
-            .rewritePlaybackUrl(url: song.url) ??
-        song.url;
-  }
-  return song.remoteType == SongRemoteType.webdav
+  return song.isOnline || song.remoteType == SongRemoteType.webdav
       ? song.url
       : song.localPath ?? song.url;
 }

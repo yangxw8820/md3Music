@@ -81,11 +81,22 @@ void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
   testWidgets('发现页全页渲染不抛异常且轮播卡在场', (tester) async {
-    tester.view.physicalSize = const Size(420, 900);
+    tester.view.physicalSize = const Size(420, 2400);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     // 「卡片发现UI」默认关闭（关闭为列表），本用例验证卡片形态，先显式开启。
-    await const DiscoverSectionConfig(hidden: {}, cardUi: true).save();
+    // 卡片 UI 按模块独立设置，且只有整行档才呈现轮播；这里把主要模块设为整行。
+    var config = const DiscoverSectionConfig(hidden: {}).withCardUi(true);
+    for (final s in [
+      DiscoverSection.personalFm,
+      DiscoverSection.daily,
+      DiscoverSection.newSongs,
+      DiscoverSection.newAlbums,
+      DiscoverSection.homeDiscover,
+    ]) {
+      config = config.withSize(s, DiscoverSectionSize.full);
+    }
+    await config.save();
     // 自建实例便于 dispose：部分 provider 构造即起周期 Timer（如 DeviceProvider），
     // 不 dispose 会在 _verifyInvariants 判「Timer still pending」。
     final kugou = _FakeKugou();

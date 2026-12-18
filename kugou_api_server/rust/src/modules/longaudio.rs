@@ -1,7 +1,7 @@
 //! longaudio 系列：album/audios、album/detail、daily/rank/vip/week recommend
 //! 对应 JS module/longaudio_*.js
 
-use crate::modules::{forward, q_cookie, q_num, q_str, Ctx};
+use crate::modules::{c_str, forward, q_cookie, q_num, q_str, Ctx};
 use crate::request::{ModuleResponse, RequestOptions};
 use serde_json::{json, Value};
 
@@ -127,5 +127,60 @@ pub fn handle_tag_list(q: &Value, ctx: &Ctx) -> Result<ModuleResponse, ModuleRes
         .standard_signature(true)
         .cookie(q_cookie(q))
         .header("x-router", "longaudio.kugou.com");
+    ctx.send(&opts)
+}
+
+/// longaudio_search.js → /longaudio/search（听书搜索）。
+///
+/// 走标准版综合搜索 `complexsearch/v4/search/song`：appid=1005 + 标准盐，
+/// `clientver` 覆盖为 20789；`userid` 虽不校验归属但**必须**传（否则 152 Parameter Error）。
+pub fn handle_search(q: &Value, ctx: &Ctx) -> Result<ModuleResponse, ModuleResponse> {
+    let userid = {
+        let v = q_str(q, "userid", "");
+        if !v.is_empty() {
+            v
+        } else {
+            let c = c_str(q, "userid");
+            if c.is_empty() { "0".to_string() } else { c }
+        }
+    };
+    let keyword = {
+        let v = q_str(q, "keywords", "");
+        if v.is_empty() {
+            q_str(q, "keyword", "")
+        } else {
+            v
+        }
+    };
+    let dm = json!({
+        "area_code": 1,
+        "albumhide": 1,
+        "com_user_type": 0,
+        "privilegefilter": 0,
+        "dopicfull": 1,
+        "filter": 12,
+        "platform": "AndroidFilter",
+        "tag": "em",
+        "recver": 2,
+        "iscorrection": 1,
+        "search_ability": 223,
+        "sec_aggre": 1,
+        "sec_aggre_bitmap": 0,
+        "mode_ability": 1,
+        "nocollect": 1,
+        "user_type": 0,
+        "userid": userid,
+        "keyword": keyword,
+        "page": q_num(q, "page", 1).max(1),
+        "pagesize": q_num(q, "pagesize", 30).max(1),
+        "clientver": 20789,
+    });
+    let mut opts = RequestOptions::new("/complexsearch/v4/search/song")
+        .get("/complexsearch/v4/search/song")
+        .params(dm)
+        .encrypt_type("android")
+        .standard_signature(true)
+        .cookie(q_cookie(q));
+    opts = opts.ip("");
     ctx.send(&opts)
 }

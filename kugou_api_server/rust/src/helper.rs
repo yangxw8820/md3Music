@@ -61,6 +61,15 @@ pub fn signature_android_params_standard(params: &Value, data: &[u8], is_buffer:
 }
 
 pub fn signature_web_params(params: &Value) -> String {
+    signature_web_params_with_data(params, "")
+}
+
+/// Web 盐签名（含请求体）。
+///
+/// 上游 `signatureWebParams(params, data)`：`MD5(盐 + 排序后 k=v 串 + 请求体 + 盐)`。
+/// 概念版 H5 端点（`/youth/listen/level/rank`）与 `/login/qr/authorize` 都把
+/// 请求体纳入计算，故单独暴露带 data 的版本；不传 data 时退化为旧行为。
+pub fn signature_web_params_with_data(params: &Value, data: &str) -> String {
     let mut parts: Vec<String> = match params.as_object() {
         Some(m) => m
             .iter()
@@ -70,7 +79,7 @@ pub fn signature_web_params(params: &Value) -> String {
     };
     parts.sort();
     let params_string = parts.join("");
-    md5_hex(format!("{}{}{}", ROUTE_WEB, params_string, ROUTE_WEB).as_bytes())
+    md5_hex(format!("{}{}{}{}", ROUTE_WEB, params_string, data, ROUTE_WEB).as_bytes())
 }
 
 /// JS template-string coercion for a value inside a signature map.

@@ -7,7 +7,9 @@ use crate::crypto::{
     base64_encode, crypto_aes_decrypt, crypto_aes_encrypt, crypto_md5_str, crypto_rsa_encrypt,
     sha1_hex_str,
 };
-use crate::modules::{cookie_or_param_str, c_num, c_str, forward, q_num, q_str, q_truthy, Ctx};
+use crate::modules::{
+    cookie_or_param_str, c_num, c_str, forward, q_cookie, q_num, q_str, q_truthy, Ctx,
+};
 use crate::request::{BodyData, BodyValue, ModuleResponse};
 use crate::util::{calculate_mid, random_string};
 use serde_json::{json, Map, Value};
@@ -1823,4 +1825,125 @@ mod tests {
             "https://xui.ptlogin2.qq.com/cgi-bin/next?a=1"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// login_qr_authorize.js → /login/qr/authorize（已登录账号授权二维码对应的新设备）
+// 上游 H5 loginQRCode 行为：先 /v2/scan 登记扫码，再 /v2/authorize 完成授权；
+// 两跳都用 web 盐签名，且请求体（JSON 字符串）参与签名计算。
+// ---------------------------------------------------------------------------
+
+/// 把 `qrcode/appid/authorized` 合并进响应 `data`（上游同一处理）。
+fn merge_authorize_data(body: &mut Value, qrcode: &str, appid: &str, authorized: bool) {
+    if body.get("data").map(|d| d.is_object()).unwrap_or(false) {
+        if let Some(data) = body.get_mut("data").and_then(|d| d.as_object_mut()) {
+            data.insert("qrcode".into(), json!(qrcode));
+            data.insert("appid".into(), json!(appid));
+            data.insert("authorized".into(), json!(authorized));
+        }
+    }
+}
+
+pub fn handle_qr_authorize(q: &Value, ctx: &Ctx) -> Result<ModuleResponse, ModuleResponse> {
+    let qrcode = q_str(q, "qrcode", "");
+    // 上游正则：^[\w-]+$
+    if qrcode.is_empty()
+        || !qrcode
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err(ModuleResponse {
+            status: 400,
+            body: BodyValue::Json(json!({
+                "status": 0,
+                "error_code": 400,
+                "msg": "缺少有效的 qrcode 参数",
+            })),
+            cookie: Vec::new(),
+            headers: HashMap::new(),
+        });
+    }
+    let token = c_str(q, "token");
+    let userid = c_str(q, "userid");
+    if token.is_empty() || userid.is_empty() {
+        return Err(ModuleResponse {
+            status: 400,
+            body: BodyValue::Json(json!({
+                "status": 0,
+                "error_code": 400,
+                "msg": "cookie 中缺少已登录账号的 token 或 userid",
+            })),
+            cookie: Vec::new(),
+            headers: HashMap::new(),
+        });
+    }
+    // appid 不校验，未传时用当前平台配置；最终必须与 token 所属平台一致（否则 20018）
+    let request_appid = {
+        let v = q_str(q, "appid", "");
+        if v.is_empty() {
+            crate::config::APP_ID.to_string()
+        } else {
+            v
+        }
+    };
+    let plat = if q_num(q, "plat", 1) == 2 { 2 } else { 1 };
+    let body = json!({
+        "plat": plat,
+        "userid": userid,
+        "token": token,
+        "qrcode": qrcode,
+        "type": 1,
+    })
+    .to_string();
+
+    let send = |path: &str| -> Result<ModuleResponse, ModuleResponse> {
+        let opts = crate::request::RequestOptions::new(path)
+            .post(path)
+            .base_url("https://login-user.kugou.com")
+            .params(json!({
+                "appid": request_appid,
+                "srcappid": crate::concept::SRC_APPID,
+                "clientver": crate::config::CLIENT_VER,
+            }))
+            .string_body(body.clone())
+            .encrypt_type("web")
+            .cookie(q_cookie(q))
+            .header("Content-Type", "application/json");
+        ctx.send(&opts)
+    };
+
+    let scan = send("/v2/scan")?;
+    let mut scan_body = scan.body.to_json();
+    let scan_ok = scan_body.get("status").and_then(|v| v.as_i64()) == Some(1);
+    let scan_userid = scan_body
+        .get("data")
+        .and_then(|d| d.get("userid"))
+        .map(crate::helper::js_coerce)
+        .unwrap_or_default();
+    if !scan_ok || scan_userid != userid {
+        merge_authorize_data(&mut scan_body, &qrcode, &request_appid, false);
+        return Ok(ModuleResponse {
+            status: scan.status,
+            body: BodyValue::Json(scan_body),
+            cookie: scan.cookie,
+            headers: scan.headers,
+        });
+    }
+
+    let auth = send("/v2/authorize")?;
+    let mut auth_body = auth.body.to_json();
+    let auth_ok = auth_body.get("status").and_then(|v| v.as_i64()) == Some(1);
+    let auth_userid = auth_body
+        .get("data")
+        .and_then(|d| d.get("userid"))
+        .map(crate::helper::js_coerce)
+        .unwrap_or_default();
+    let authorized = auth_ok && auth_userid == userid;
+    merge_authorize_data(&mut auth_body, &qrcode, &request_appid, authorized);
+    Ok(ModuleResponse {
+        status: auth.status,
+        body: BodyValue::Json(auth_body),
+        cookie: auth.cookie,
+        headers: auth.headers,
+    })
 }

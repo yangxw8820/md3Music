@@ -12,6 +12,7 @@ import '../../providers/favorites_provider.dart';
 import '../../providers/kugou_provider.dart';
 import '../../providers/player_provider.dart';
 import '../../services/kugou_api/kugou_models.dart';
+import '../discover/discover_card_shape.dart';
 import '_fm_refill.dart';
 import 'personal_fm_core.dart';
 
@@ -52,7 +53,18 @@ Color _onDrawerColor(ColorScheme cs) => cs.onSecondaryContainer;
 /// 档位是 4 个具名预设。起播后同样是无限电台，补货由 [FmRefill] 负责——它不挂在
 /// 本区块上，切走发现页也照样续播。
 class PersonalFmSection extends StatefulWidget {
-  const PersonalFmSection({super.key});
+  const PersonalFmSection({
+    super.key,
+    this.coverShape = DiscoverCardShape.rounded,
+    this.coverRotation = 0,
+  });
+
+  /// 歌曲封面外形（发现页「私人 FM → 歌曲封面外形」设置）；默认圆角。
+  /// 只影响卡片内的当前封面与接下来几张封面，卡片容器仍是圆角。
+  final DiscoverCardShape coverShape;
+
+  /// 歌曲封面外形的旋转角度（0/90/180/270，顺时针）；内容不旋转。
+  final int coverRotation;
 
   @override
   State<PersonalFmSection> createState() => _PersonalFmSectionState();
@@ -729,8 +741,10 @@ class _PersonalFmSectionState extends State<PersonalFmSection> {
   }
 
   Widget _buildCurrentCover(ColorScheme cs, KugouSongDetail? currentTrack) {
-    final cover = ClipRRect(
-      borderRadius: BorderRadius.circular(_kCoverRadius),
+    final cover = discoverCardClip(
+      shape: widget.coverShape,
+      radius: _kCoverRadius,
+      rotation: widget.coverRotation,
       child: SizedBox(
         width: _kCoverSize,
         height: _kCoverSize,
@@ -842,8 +856,10 @@ class _PersonalFmSectionState extends State<PersonalFmSection> {
 
   Widget _buildNextCover(ColorScheme cs, KugouSongDetail track) {
     return _buildTappableCover(
-      cover: ClipRRect(
-        borderRadius: BorderRadius.circular(_kNextCoverRadius),
+      cover: discoverCardClip(
+        shape: widget.coverShape,
+        radius: _kNextCoverRadius,
+        rotation: widget.coverRotation,
         child: SizedBox(
           width: _kNextCoverSize,
           height: _kNextCoverSize,
@@ -877,7 +893,8 @@ class _PersonalFmSectionState extends State<PersonalFmSection> {
               Positioned.fill(
                 child: Material(
                   color: Colors.transparent,
-                  borderRadius: BorderRadius.circular(radius),
+                  shape: discoverShapeRippleShape(widget.coverShape, radius,
+                      rotation: widget.coverRotation),
                   clipBehavior: Clip.antiAlias,
                   child: InkWell(onTap: onTap),
                 ),

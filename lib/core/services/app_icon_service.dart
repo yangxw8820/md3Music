@@ -80,6 +80,13 @@ class AppIconService {
       previewAsset: 'assets/images/app_icon_ink_note.webp',
       source: 'liu66uil',
     ),
+    AppIconVariant(
+      mode: 'minimal_green_note',
+      label: '奶油墨绿极简图标',
+      shortLabel: '墨绿',
+      previewAsset: 'assets/images/app_icon_minimal_green_note.webp',
+      source: 'Yidileidewendu',
+    ),
   ];
 
   /// 按模式查变体；未收录返回 null（不抛异常，调用方按降级处理）。

@@ -114,7 +114,9 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUp(() {
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({
+      'settings_play_history_read_source': 'standard',
+    });
     KugouApiClient().dio.httpClientAdapter = _FakeAdapter();
     // 初始状态是 starting，拦截器会挂 8s 就绪等待定时器；直接标记已就绪。
     KugouApiClient.markServerReady();

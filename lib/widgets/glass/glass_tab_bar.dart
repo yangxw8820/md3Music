@@ -6,6 +6,7 @@ import 'package:prism_ui/prism_ui.dart' as prism;
 
 import '../../core/build_flags.dart';
 import '../../core/glass/glass_mode.dart';
+import '../../core/glass/glass_style.dart';
 import '../../core/glass/glass_tab_glyphs.dart';
 import 'glass_dock_crop.dart';
 
@@ -222,9 +223,10 @@ class _GlassTabBarState extends State<GlassTabBar> {
 
   @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<bool>(
-      valueListenable: kLiquidGlassEnabled,
-      builder: (context, _, _) {
+    return ListenableBuilder(
+      // 自定义档拖动参数时只让本页签条重建，玻璃样式即时跟随（见 glass-pages.md）。
+      listenable: Listenable.merge([kLiquidGlassEnabled, kGlassStyleOverrides]),
+      builder: (context, _) {
         if (!_glass) return widget.materialBuilder();
         final int index = _displayIndex;
         void select(int next) {
@@ -256,6 +258,7 @@ class _GlassTabBarState extends State<GlassTabBar> {
                 ],
                 selectedIndex: index,
                 onSelected: select,
+                style: glassPillStyleOf(context),
               ),
             );
             return GlassDockCrop(

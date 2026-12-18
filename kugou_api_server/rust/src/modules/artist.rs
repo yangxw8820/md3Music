@@ -197,3 +197,26 @@ pub fn handle_honour(q: &Value, ctx: &Ctx) -> Result<ModuleResponse, ModuleRespo
         Some(params), None, "android", &[], false, false,
     )
 }
+
+/// artist_audios_new.js → /artist/audios/new（歌手单曲新版，返回每条歌曲的作者列表）。
+///
+/// 上游 `openapi/kmr/v2/audio_group/author`，`pagesize` 上限 100（超出报 20010）；
+/// `sort=hot` → 1（最热），其余 → 2（最新）。
+pub fn handle_audios_new(q: &Value, ctx: &Ctx) -> Result<ModuleResponse, ModuleResponse> {
+    let dm = json!({
+        "author_id": q.get("id").cloned().unwrap_or(Value::Null),
+        "area_code": "all",
+        "sort": if q_str(q, "sort", "") == "hot" { 1 } else { 2 },
+        "page": q_num(q, "page", 1),
+        "pagesize": q_num(q, "pagesize", 30),
+        "replace_api_version": 1,
+        "mvdata_need": 1,
+        "show_audio_honor": 1,
+        "show_audio_tag": 1,
+        "replace_need": 1,
+    });
+    forward(
+        q, ctx, "GET", "/openapi/kmr/v2/audio_group/author", None,
+        Some(dm), None, "android", &[("kg-tid", "36")], false, false,
+    )
+}

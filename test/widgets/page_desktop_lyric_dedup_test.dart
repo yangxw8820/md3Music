@@ -166,12 +166,12 @@ void main() {
         isTrue,
         reason: '全屏页未触发歌词搜索；适配器收到路径：${adapter.observedPaths}',
       );
-      expect(adapter.searchRequestCount, 1);
+      expect(adapter.officialSearchCount, 1);
 
       await desktopLyrics.setLockScreenLyricEnabled(true);
       // 测试音频替身在 source load 后可能仍为暂停态；锁屏歌词暂停 tick 是 1s。
       await tester.pump(const Duration(milliseconds: 1200));
-      expect(adapter.searchRequestCount, 1);
+      expect(adapter.officialSearchCount, 1);
 
       adapter.completeSearch();
       for (
@@ -206,7 +206,16 @@ void main() {
         isTrue,
         reason: '桌面/锁屏服务应提交同一歌词查询的解析结果',
       );
-      expect(adapter.searchRequestCount, 1);
+      expect(
+        adapter.officialSearchCount,
+        1,
+        reason: '同键的两个消费者只允许一次官方默认（man=no）搜索',
+      );
+      expect(
+        adapter.candidateProbeCount,
+        lessThanOrEqualTo(1),
+        reason: '主歌词无翻译时最多一次 man=yes 候选探测，不得随消费者重复',
+      );
       expect(adapter.lyricRequestCount, 2);
       // 锁屏卡片红心态由整包 payload 携带：该用例从未收藏该曲，故恒为 false。
       expect(
@@ -267,6 +276,12 @@ class _PageDesktopLyricAdapter implements HttpClientAdapter {
   int searchRequestCount = 0;
   int lyricRequestCount = 0;
 
+  /// 官方默认命中搜索（`man=no`）次数：并发去重的真正口径。
+  int officialSearchCount = 0;
+
+  /// 候选探测搜索（`man=yes`）次数：主歌词无翻译时的一次性回退探测。
+  int candidateProbeCount = 0;
+
   @override
   Future<ResponseBody> fetch(
     RequestOptions options,
@@ -276,7 +291,22 @@ class _PageDesktopLyricAdapter implements HttpClientAdapter {
     observedPaths.add(options.path);
     if (options.path == KugouEndpoints.searchLyric) {
       searchRequestCount++;
+      final man = options.queryParameters['man']?.toString() ?? '';
+      if (man == 'yes') {
+        candidateProbeCount++;
+      } else {
+        officialSearchCount++;
+      }
       if (!searchRequested.isCompleted) searchRequested.complete();
+      // 候选探测刻意只回一条候选：让翻译回退明确以「没有其他版本」收尾，
+      // 避免用例里再叠一层歌词请求。
+      if (man == 'yes') {
+        return _response({
+          'candidates': [
+            {'id': 'shared-integration-lyric-id', 'accesskey': 'fixture-key'},
+          ],
+        });
+      }
       return _searchResponse.future;
     }
     if (options.path == KugouEndpoints.lyric) {

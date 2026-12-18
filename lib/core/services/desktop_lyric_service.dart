@@ -15,11 +15,13 @@ import '../../providers/favorites_provider.dart';
 import '../../providers/kugou_provider.dart';
 import '../../providers/player_provider.dart';
 import '../../providers/lyric_request_lifecycle.dart';
+import '../../providers/lyric_selection_controller.dart';
 import '../../providers/theme_provider.dart';
 import '../../core/layout/ui_density.dart';
 import '../../core/utils/app_toast.dart';
 import '../../core/utils/artwork_color_extractor.dart';
 import '../../core/utils/local_lyric_loader.dart';
+import '../../core/utils/lyric_identity.dart';
 import '../../core/utils/lyric_pronunciation.dart';
 import 'package:md3music/widgets/apple_lyrics/models/lyric_line.dart';
 import '../../widgets/apple_lyrics/layout/lyric_preferences.dart';
@@ -338,6 +340,8 @@ class DesktopLyricService {
   Timer? _lineTimer;
   bool _awaitingLyric = false;
   int _lyricFetchToken = 0;
+  // 歌词源变更广播只挂一次（服务是单例、无 dispose 生命周期）
+  bool _lyricSelectionBound = false;
   // 原生 AudioPlaybackService 可能比 FlutterEngine 活得更久，不能在 Dart
   // engine 重建后从 0 开始，否则原生端会把新会话误判为旧 generation 并丢弃。
   // Unix 秒级时间戳在 Android Int 范围内（至 2038 年），随后仍按切歌递增。
@@ -1599,6 +1603,14 @@ class DesktopLyricService {
   void _bindProvidersFromContext() {
     final ctx = appNavigatorKey.currentContext;
     if (ctx == null) return;
+    // 歌词源面板切换版本 → 桌面/锁屏/车机/状态栏 Lyrics 全部要跟着换版本。
+    // 只挂一次（单例服务无 dispose 生命周期，重绑会重复收到通知）。
+    if (!_lyricSelectionBound) {
+      _lyricSelectionBound = true;
+      LyricSelectionController.instance.addListener(
+        _onLyricSelectionChanged,
+      );
+    }
     try {
       // 玩家监听：仅换实例时重绑，避免每次绑定都重复 addListener
       final player = ctx.read<PlayerProvider>();
@@ -1934,6 +1946,37 @@ class DesktopLyricService {
     _pushLockScreenTick();
   }
 
+  /// 歌词源面板切换了当前歌曲的版本：作废在途请求、清空展示行后重取。
+  ///
+  /// 只在被改动的就是当前歌曲时动作；本地歌曲要先等匹配记忆就绪才能算出
+  /// 同一个身份键，故走异步确认。
+  void _onLyricSelectionChanged() {
+    final song = _player?.currentSong;
+    if (song == null) return;
+    final changed = LyricSelectionController.instance.identity;
+    if (changed == null || changed.isEmpty) return;
+    unawaited(() async {
+      try {
+        await SongMatchRepository().ensureLoaded();
+      } catch (_) {
+        // 匹配记忆不可用时按无匹配口径比对
+      }
+      final identity = resolveLyricIdentity(
+        song,
+        match: matchInfoForSong(song),
+      );
+      if (identity.key != changed) return;
+      _lyricFetchToken++;
+      _awaitingLyric = false;
+      _lyricFailedKey = null;
+      _lyricFailCount = 0;
+      _lyricNextRetryAt = null;
+      _setParsedLines(const []);
+      _currentLineIndex = -1;
+      await _fetchLyricFor(song);
+    }());
+  }
+
   Future<void> _fetchLyricFor(Song song) async {
     if (_awaitingLyric) return;
     final requestedSongId = song.id;
@@ -1978,23 +2021,17 @@ class DesktopLyricService {
         }
       }
 
-      // 用 isUnknownArtist 而非比较单一字面量：一起听跟随端的占位值是
-      // 「未知歌手」、本地侧是「未知艺术家」，只比一个会漏判，
-      // 导致把「未知歌曲 未知歌手」当检索词去搜。
-      final searchName = !isUnknownArtist(song.artist)
-          ? '${song.title} ${song.artist}'
-          : song.title;
-      // 本地/云盘歌曲：命中匹配记忆时用在线 hash 精确检索；未命中退化为按歌名搜索
-      final matchedHash = (matchInfo != null && matchInfo.isMatched)
-          ? matchInfo.hash
-          : null;
+      // 歌词身份统一派生（手动选版以同一身份为键）
+      final identity = resolveLyricIdentity(song, match: matchInfo);
       // 首份 LRC 先显示，不等待补充逐字歌词；串行解析防止迟到的初稿覆盖终稿。
       Future<void> progressCommit = Future<void>.value();
       final result = await _kugou!.getLyricResult(
-        matchedHash ?? (song.isOnline ? song.id : ''),
-        songName: searchName,
+        identity.hash,
+        songName: identity.searchName,
         fmt: 'lrc',
-        localIdentity: song.isOnline ? null : song.localPath,
+        localIdentity: identity.localIdentity,
+        durationMs: identity.durationMs,
+        albumAudioId: identity.albumAudioId,
         onProgress: (lyric) {
           if (!_isCurrentLyricRequest(token, requestedSongId) ||
               lyric.displayLyric.isEmpty) {

@@ -16,7 +16,6 @@ import 'core/layout/responsive_layout.dart';
 import 'core/utils/app_haptics.dart';
 import 'core/services/accompany/accompany_source.dart';
 import 'core/services/car_with_service.dart';
-import 'core/services/cache_usage_service.dart';
 import 'core/services/desktop_lyric_service.dart';
 import 'core/services/diagnostic_logger.dart';
 import 'core/services/wallpaper_video.dart';
@@ -32,13 +31,13 @@ import 'core/services/listen_report_service.dart';
 import 'core/services/media_notification_service.dart';
 import 'core/services/music_haptics_service.dart';
 import 'core/services/play_history_sync_service.dart';
-import 'core/services/song_stream_cache.dart';
 import 'core/services/usb_audio_service.dart';
 import 'core/services/wakelock_service.dart';
 import 'data/repositories/settings_repository.dart';
 import 'providers/theme_provider.dart';
 import 'modules/update/update_check_service.dart';
 import 'modules/onboarding/onboarding_content.dart' show kOnboardingCompletedKey;
+import 'modules/onboarding/security_notice_page.dart';
 import 'modules/onboarding/user_agreement_page.dart';
 import 'services/kugou_server.dart';
 import 'utils/landscape_immersive.dart';
@@ -75,6 +74,7 @@ Future<void> main() async {
 Future<void> _main() async {
   final (
     needsOnboarding,
+    needsSecurityNotice,
     needsUserAgreement,
     initialUseBackgroundImage,
     initialThemeMode,
@@ -83,6 +83,7 @@ Future<void> _main() async {
   runApp(
     MyApp(
       showOnboarding: needsOnboarding,
+      showSecurityNotice: needsSecurityNotice,
       showUserAgreement: needsUserAgreement,
       initialUseBackgroundImage: initialUseBackgroundImage,
       initialThemeMode: initialThemeMode,
@@ -103,11 +104,11 @@ Future<void> _main() async {
 }
 
 /// 启动引导：并行初始化无依赖服务、恢复偏好、预取 SharedPreferences。
-/// 返回 onboarding / 用户协议状态，以及首帧使用的背景图开关值。
+/// 返回 onboarding / 安全提示 / 用户协议状态，以及首帧使用的背景图开关值。
 /// 各入口（main 与其它入口）复用同一流程，其它入口在此基础上安装扩展钩子后 runApp。
-/// 返回 (是否首次引导, 是否需用户协议, 背景图开关, 主题模式播种值)。
+/// 返回 (是否首次引导, 是否需安全提示, 是否需用户协议, 背景图开关, 主题模式播种值)。
 /// 主题模式为 null 时表示从未持久化，由 ThemeProvider 保持初值 ThemeMode.system。
-Future<(bool, bool, bool, ThemeMode?)> runBootstrap() async {
+Future<(bool, bool, bool, bool, ThemeMode?)> runBootstrap() async {
   WidgetsFlutterBinding.ensureInitialized();
   final windowsFontFuture = WindowsDefaultFont.load();
   if (Platform.isWindows) {
@@ -273,28 +274,6 @@ Future<(bool, bool, bool, ThemeMode?)> runBootstrap() async {
     );
   }
 
-  // 缓存体系预热：启动歌曲「边听边存」回环代理，并按用户设置的图片/歌曲
-  // 上限清理一次历史缓存。放在后台执行，不阻塞首帧；失败时各调用点自行降级
-  // （代理未就绪 → 播放使用原始 CDN 直链）。
-  if (!kIsWeb) {
-    unawaited(() async {
-      try {
-        final settings = SettingsRepository();
-        // 先决定开关再启动代理：上限 0 时立刻置为关闭，避免启动瞬间
-        // 还有播放请求走进代理、写出几 KB 的临时文件。
-        final songCapMb = await settings.getSongCacheCapMb();
-        SongStreamCacheService.instance.setEnabled(songCapMb > 0);
-        await SongStreamCacheService.instance.prepare();
-        await CacheUsageService.instance.applyLimits(
-          imageCapMb: await settings.getImageCacheCapMb(),
-          songCapMb: songCapMb,
-        );
-      } catch (error) {
-        DiagnosticLogger.instance.e('[Startup] phase=cache_ready_failed $error');
-      }
-    }());
-  }
-
   // 注册 Android 长按应用图标 Shortcut 回调。
   // initialize 必须在 runApp 之前调用，以便冷启动时能接收到 shortcut 触发。
   if (!kIsWeb && Platform.isAndroid) {
@@ -394,19 +373,23 @@ Future<(bool, bool, bool, ThemeMode?)> runBootstrap() async {
 
   // 检测是否需要展示用户协议（首次启动）
   final needsUserAgreement = !(await isUserAgreementAccepted());
+  // 安全提示排在用户协议之前（首启第一屏）。老用户若已同意过协议、但没看过
+  // 安全提示，这里会先补看安全提示再看协议——两枚 key 各管各的，互不吞掉。
+  final needsSecurityNotice = !(await isSecurityNoticeAccepted());
   markStartup('agreement_state_ready');
 
   // 启动后静默检查 GitHub Release：发现新版本仅 toast 提醒。
-  // 首次启动引导 / 用户协议未确认时抑制，避免与首启流程争夺注意力。
+  // 首启流程（安全提示 / 用户协议 / 引导）未走完时抑制，避免与首启流程争夺注意力。
   // 内部仅在 Android 生效、延迟 8s 后执行、12 小时内不重复请求；可在设置中关闭。
   UpdateCheckService.instance.scheduleStartupCheck(
-    suppress: needsOnboarding || needsUserAgreement,
+    suppress: needsOnboarding || needsSecurityNotice || needsUserAgreement,
   );
 
   await windowsFontFuture;
   markStartup('bootstrap_ready');
   return (
     needsOnboarding,
+    needsSecurityNotice,
     needsUserAgreement,
     initialUseBackgroundImage,
     initialThemeMode,
@@ -611,8 +594,9 @@ void handleShortcut(String shortcutType) {
 /// 通知权限不能不请求：播放通知由原生 `AudioPlaybackService`
 /// （manifest 里 foregroundServiceType="mediaPlayback"）承载，Android 13+ 被拒
 /// 就没有锁屏 / 通知栏播控。但也不该在冷启动第一屏就问——用户还没看到任何价值。
-/// 因此这里闸门在「首启流程走完」之后：首帧后与两个完成点（用户协议已同意 /
-/// 引导页已完成）都会调用本函数，闸门未过时直接返回，整体保持幂等且不阻塞启动。
+/// 因此这里闸门在「首启流程走完」之后：首帧后与各完成点（安全提示已读 /
+/// 用户协议已同意 / 引导页已完成）都会调用本函数，闸门未过时直接返回，
+/// 整体保持幂等且不阻塞启动。
 Future<void> requestPermissions() async {
   // Web 平台不支持 permission_handler，跳过所有权限请求
   if (kIsWeb) return;
@@ -630,14 +614,16 @@ Future<void> requestPermissions() async {
   }
 }
 
-/// 首启流程（用户协议 + 引导页）是否已走完。
+/// 首启流程（安全提示 + 用户协议 + 引导页）是否已走完。
 /// 读不到偏好时按「已走完」处理：宁可退回改动前的行为照常请求，
 /// 也不能因一次 prefs 异常让用户永久丢掉通知权限（= 丢掉锁屏播控）。
 Future<bool> _isFirstLaunchFlowFinished() async {
   try {
     final prefs = await SharedPreferences.getInstance();
     final onboardingDone = prefs.getBool(kOnboardingCompletedKey) ?? false;
-    return onboardingDone && await isUserAgreementAccepted();
+    return onboardingDone &&
+        await isSecurityNoticeAccepted() &&
+        await isUserAgreementAccepted();
   } catch (_) {
     return true;
   }

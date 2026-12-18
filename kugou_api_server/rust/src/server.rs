@@ -531,7 +531,17 @@ fn handle_request(mut request: Request, _data_dir: &str) -> Result<(), String> {
         // 给之后所有歌曲。真机实测：四首不同的歌返回完全相同的
         // offset/conf/bpm 四元组（-79/0.777/131.8/131.8 重复出现），
         // 表现为"有的歌永远对不齐"。这类"输入在 body 里"的接口必须绕过缓存。
-        || matches!(path.as_str(), "/accompaniment/align");
+        || matches!(path.as_str(), "/accompaniment/align")
+        // 概念版有状态端点：apicache 的 key 只有 `host + url`（不含 body），
+        // 这些接口的语义全在请求体里（上传批次 / 私人FM 的 action / 榜单分页 / 新歌去重历史），
+        // 一旦命中缓存就会静默丢上报或永远拿到同一批结果。
+        || matches!(
+            path.as_str(),
+            "/youth/playhistory/upload"
+                | "/youth/listen/level/rank"
+                | "/ai/free/radio/song"
+                | "/newsong/recommend"
+        );
 
     if !bypass {
         if let Some(entry) = CACHE.get_or_init(crate::cache::Cache::new).get(&cache_key) {
