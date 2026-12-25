@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRoundin
 import 'package:flutter/services.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
+import 'package:md3music/core/utils/RegionWrap.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
@@ -2752,6 +2753,9 @@ class _SettingsPageState extends State<SettingsPage>
   /// `glassPillStyleOf`），填充改透明让外层成为可视层；输入行为、中文输入菜单、
   /// 清除键全部沿用原 `TextField` 真身。关闭玻璃时逐像素沿用原样式。
   Widget _buildSearchField(ColorScheme colorScheme) {
+    if (kTvBuild) {
+      return SizedBox.shrink();
+    }
     final bool glass = kLiquidGlassSupported && kLiquidGlassEnabled.value;
     final Widget field = TextField(
       controller: _searchController,
@@ -9136,7 +9140,7 @@ class _SettingsPageState extends State<SettingsPage>
           preview: _SettingsAmStylePreview(colorScheme: colorScheme),
         ),
       ],
-    );
+    ).wrap(debugLabel: 'amStyle');
   }
 
   Widget _buildStyleCard({
@@ -9148,7 +9152,7 @@ class _SettingsPageState extends State<SettingsPage>
     required Widget preview,
   }) {
     return Expanded(
-      child: GestureDetector(
+      child: InkWell(
         onTap: onTap,
         child: AnimatedContainer(
           duration: M3ExpressiveMotion.defaultDuration,
