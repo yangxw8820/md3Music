@@ -29,6 +29,9 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
 
+      - name: Set up Zip
+        uses: montudor/action-zip@v1
+
       # 3. Flutter（与现有 CI 一致）
       - name: Set up Flutter
         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
