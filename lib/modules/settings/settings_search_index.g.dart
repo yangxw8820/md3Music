@@ -271,6 +271,8 @@ const List<({String label, String category, String subpage, String aliases})>
   (label: '本地数据接口', category: '本地服务与数据', subpage: '', aliases: '接口 本地服务器 api 在线音乐'),
   (label: '清除缓存', category: '本地服务与数据', subpage: '', aliases: '缓存 清除'),
   (label: '数据迁移（修复数据混乱）', category: '本地服务与数据', subpage: '', aliases: '迁移 数据 修复'),
+  (label: '缓存占用', category: '缓存与数据', subpage: '', aliases: '缓存 占用 大小 统计 总占用 图片 歌曲'),
+  (label: '歌曲缓存上限', category: '缓存与数据', subpage: '', aliases: '歌曲 缓存 上限 容量 边听边存 配额 关闭 不使用'),
   (label: '应用版本', category: '关于', subpage: '', aliases: '版本 检查更新'),
   (label: '新版本提醒', category: '关于', subpage: '', aliases: '更新 新版本 升级 upgrade 提醒'),
   (label: '切换图标', category: '关于', subpage: '', aliases: '图标 切换 桌面图标 图标列表 图标包 主题图标 单色 深色 红底 墨绿 奶油 绿色 极简 旧版 竖条'),
